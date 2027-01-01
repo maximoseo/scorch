@@ -42,7 +42,7 @@ export const ARENAS: Record<ArenaId, ArenaDef> = {
     sun: '#ffd48a',
     sunX: 0.72,
     sunY: 0.56,
-    strata: ['#c98a4b', '#8a5a36', '#54382c', '#3a2620'],
+    strata: ['#d89a56', '#9a6a42', '#6e4c3a', '#402a22'],
     rim: '#ffd9a0',
     keyLight: '#ffc07a',
     ambient: '#5a4a70',

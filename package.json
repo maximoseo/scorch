@@ -2,7 +2,7 @@
   "name": "scorch",
   "private": true,
   "version": "1.0.0",
-  "description": "Scorch \u2014 a turn-based tank artillery game across a destructible desert at dusk.",
+  "description": "Scorch — a turn-based tank artillery game across a destructible desert at dusk.",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5178",
@@ -20,6 +20,8 @@
   },
   "dependencies": {
     "@capacitor/android": "^7.6.10",
-    "@capacitor/core": "^7.6.10"
+    "@capacitor/core": "^7.6.10",
+    "@types/three": "^0.188.0",
+    "three": "^0.188.0"
   }
 }

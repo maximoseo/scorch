@@ -1,882 +1,1324 @@
-import type { GameEvent, GameState, Tank } from '../sim/game';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { ARENAS, type ArenaId } from '../sim/arenas';
+import type { GameEvent, GameState, Projectile, Tank } from '../sim/game';
 import { previewArc } from '../sim/game';
+import { TANK_CLASSES } from '../sim/tanks';
 import { WORLD } from '../sim/terrain';
-import { WEAPONS } from '../sim/weapons';
+import { WEAPONS, type WeaponId } from '../sim/weapons';
 
-interface Particle {
-  kind: 'smoke' | 'spark' | 'debris' | 'ring' | 'flash' | 'ember' | 'text';
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
+/** World y grows downward; three.js y grows up. */
+const Y = (wy: number): number => -wy;
+const TAN_HALF = Math.tan((38 * Math.PI) / 180 / 2);
+
+function hex(c: string): THREE.Color {
+  return new THREE.Color(c);
+}
+
+/* ------------------------------------------------------------ particles */
+
+interface P {
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  life: number; max: number; size: number;
+  r: number; g: number; b: number;
+  grav: number; drag: number; grow: number;
+}
+
+class PointCloud {
+  geo: THREE.BufferGeometry;
+  points: THREE.Points;
+  private pos: Float32Array;
+  private col: Float32Array;
+  private siz: Float32Array;
+  private alp: Float32Array;
+  private cap: number;
+  private n = 0;
+  private list: P[] = [];
+
+  constructor(cap: number, additive: boolean) {
+    this.cap = cap;
+    this.pos = new Float32Array(cap * 3);
+    this.col = new Float32Array(cap * 3);
+    this.siz = new Float32Array(cap);
+    this.alp = new Float32Array(cap);
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    this.geo.setAttribute('color', new THREE.BufferAttribute(this.col, 3));
+    this.geo.setAttribute('size', new THREE.BufferAttribute(this.siz, 1));
+    this.geo.setAttribute('alpha', new THREE.BufferAttribute(this.alp, 1));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      vertexShader: `
+        attribute float size; attribute float alpha; attribute vec3 color;
+        varying float vA; varying vec3 vC;
+        void main(){
+          vA = alpha; vC = color;
+          vec4 mv = modelViewMatrix * vec4(position,1.0);
+          gl_PointSize = size * (340.0 / -mv.z);
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `
+        varying float vA; varying vec3 vC;
+        void main(){
+          float d = length(gl_PointCoord - 0.5);
+          float a = vA * smoothstep(0.5, 0.12, d);
+          if (a < 0.01) discard;
+          gl_FragColor = vec4(vC, a);
+        }`,
+    });
+    this.points = new THREE.Points(this.geo, mat);
+    this.points.frustumCulled = false;
+  }
+
+  emit(p: P): void {
+    if (this.list.length >= this.cap) this.list.shift();
+    this.list.push(p);
+  }
+
+  update(dt: number, wind: number): void {
+    const out: P[] = [];
+    for (const p of this.list) {
+      p.life += dt;
+      if (p.life >= p.max) continue;
+      p.vy += p.grav * dt;
+      p.vx += wind * 6 * dt;
+      p.vx *= 1 - p.drag * dt;
+      p.vy *= 1 - p.drag * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.z += p.vz * dt;
+      out.push(p);
+    }
+    this.list = out;
+    this.n = out.length;
+    for (let i = 0; i < this.n; i++) {
+      const p = out[i]!;
+      const t = p.life / p.max;
+      this.pos[i * 3] = p.x;
+      this.pos[i * 3 + 1] = Y(p.y);
+      this.pos[i * 3 + 2] = p.z;
+      this.col[i * 3] = p.r;
+      this.col[i * 3 + 1] = p.g;
+      this.col[i * 3 + 2] = p.b;
+      this.siz[i] = p.size * (1 + p.grow * t);
+      this.alp[i] = (1 - t) * (1 - t);
+    }
+    this.geo.setDrawRange(0, this.n);
+    (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.attributes.size as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.attributes.alpha as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  clear(): void {
+    this.list = [];
+    this.geo.setDrawRange(0, 0);
+  }
+}
+
+/* ------------------------------------------------------------- debris */
+
+class Debris {
+  mesh: THREE.InstancedMesh;
+  private items: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; rot: number; vr: number; life: number; max: number; s: number }> = [];
+  private dummy = new THREE.Object3D();
+  private cap: number;
+
+  constructor(cap: number) {
+    this.cap = cap;
+    const geo = new THREE.DodecahedronGeometry(1, 0);
+    const mat = new THREE.MeshStandardMaterial({ color: '#6b4a3a', roughness: 0.9 });
+    this.mesh = new THREE.InstancedMesh(geo, mat, cap);
+    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.mesh.count = 0;
+    this.mesh.frustumCulled = false;
+    this.mesh.castShadow = true;
+  }
+
+  burst(x: number, y: number, n: number, power: number, color: THREE.Color): void {
+    (this.mesh.material as THREE.MeshStandardMaterial).color.copy(color);
+    for (let i = 0; i < n; i++) {
+      if (this.items.length >= this.cap) this.items.shift();
+      const a = -Math.PI * (0.15 + Math.random() * 0.7);
+      const sp = (0.4 + Math.random()) * power;
+      this.items.push({
+        x: x + (Math.random() - 0.5) * 14, y, z: (Math.random() - 0.5) * 20,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, vz: (Math.random() - 0.5) * 60,
+        rot: Math.random() * 6, vr: (Math.random() - 0.5) * 12,
+        life: 0, max: 1.1 + Math.random() * 0.9, s: 2 + Math.random() * 4,
+      });
+    }
+  }
+
+  update(dt: number, ground: (x: number) => number): void {
+    const out: typeof this.items = [];
+    for (const d of this.items) {
+      d.life += dt;
+      if (d.life >= d.max) continue;
+      d.vy += 460 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.z += d.vz * dt;
+      d.rot += d.vr * dt;
+      const gy = ground(d.x);
+      if (d.y > gy && d.vy > 0) {
+        d.y = gy;
+        d.vy *= -0.32;
+        d.vx *= 0.6;
+        d.vr *= 0.5;
+      }
+      out.push(d);
+    }
+    this.items = out;
+    this.mesh.count = out.length;
+    for (let i = 0; i < out.length; i++) {
+      const d = out[i]!;
+      this.dummy.position.set(d.x, Y(d.y), d.z);
+      this.dummy.rotation.set(d.rot, d.rot * 0.7, 0);
+      const fade = 1 - Math.max(0, d.life / d.max - 0.7) / 0.3;
+      this.dummy.scale.setScalar(d.s * fade);
+      this.dummy.updateMatrix();
+      this.mesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  clear(): void {
+    this.items = [];
+    this.mesh.count = 0;
+  }
+}
+
+/* ------------------------------------------------------------- effects */
+
+interface Effect {
+  obj: THREE.Object3D;
   life: number;
-  maxLife: number;
-  size: number;
-  color: string;
-  rot: number;
-  vr: number;
-  grav: number;
-  text?: string;
-}
-
-interface Scorch {
-  x: number;
-  y: number;
+  max: number;
+  kind: 'flash' | 'fireball' | 'ring' | 'glow';
   r: number;
+  update?: (t: number, e: Effect) => void;
 }
 
-interface Star {
-  x: number;
-  y: number;
-  r: number;
-  phase: number;
+/* --------------------------------------------------------------- tank */
+
+const loader = new GLTFLoader();
+const modelCache = new Map<string, Promise<THREE.Group>>();
+
+function loadModel(cls: string): Promise<THREE.Group> {
+  let p = modelCache.get(cls);
+  if (!p) {
+    p = new Promise<THREE.Group>((resolve, reject) => {
+      loader.load(
+        `${import.meta.env.BASE_URL}tanks/${cls}.glb`,
+        (g) => resolve(g.scene),
+        undefined,
+        (e) => reject(e),
+      );
+    });
+    modelCache.set(cls, p);
+  }
+  return p;
 }
 
-const SKY_STARS = 70;
+function treadTexture(): THREE.Texture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 32;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#141416';
+  ctx.fillRect(0, 0, 64, 32);
+  ctx.fillStyle = '#2c2c30';
+  for (let i = 0; i < 8; i++) ctx.fillRect(i * 8 + 2, 0, 4, 32);
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(6, 1);
+  return tex;
+}
 
-function lerp(a: number, b: number, t: number) {
-  return a + (b - a) * t;
+class TankView {
+  group = new THREE.Group();
+  private rig = new THREE.Group();
+  private barrel: THREE.Object3D | null = null;
+  private barrelBaseX = 0;
+  private wheels: THREE.Object3D[] = [];
+  private tracks: THREE.Mesh[] = [];
+  private marker: THREE.Mesh;
+  private bar: THREE.Sprite;
+  private barCtx: CanvasRenderingContext2D;
+  private barTex: THREE.CanvasTexture;
+  private shield: THREE.Mesh;
+  private lastHp = -1;
+  private lastName = '';
+  private visAngle = 45;
+  private recoil = 0;
+  private susp = 0;
+  private suspV = 0;
+  private wheelSpin = 0;
+  private dead = false;
+  readonly tank: Tank;
+
+  constructor(tank: Tank, name: string, tread: THREE.Texture) {
+    this.tank = tank;
+    this.group.add(this.rig);
+    const size = TANK_CLASSES[tank.cls].size;
+    this.group.scale.setScalar(size);
+
+    // colour-blind-safe seat marker
+    const shape = tank.marker % 4;
+    const mgeo =
+      shape === 0
+        ? new THREE.ConeGeometry(5, 8, 3)
+        : shape === 1
+          ? new THREE.SphereGeometry(4.4, 12, 8)
+          : shape === 2
+            ? new THREE.BoxGeometry(7, 7, 2)
+            : new THREE.OctahedronGeometry(5, 0);
+    const mmat = new THREE.MeshBasicMaterial({ color: tank.paint });
+    this.marker = new THREE.Mesh(mgeo, mmat);
+    this.marker.position.set(0, 62, 0);
+    this.group.add(this.marker);
+    const outline = new THREE.Mesh(mgeo, new THREE.MeshBasicMaterial({ color: '#0a0a12', side: THREE.BackSide }));
+    outline.scale.setScalar(1.25);
+    this.marker.add(outline);
+
+    // health bar + callsign sprite
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 80;
+    this.barCtx = c.getContext('2d')!;
+    this.barTex = new THREE.CanvasTexture(c);
+    this.bar = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.barTex, transparent: true, depthTest: false }));
+    this.bar.scale.set(78, 24, 1);
+    this.bar.position.set(0, 78, 0);
+    this.group.add(this.bar);
+
+    this.shield = new THREE.Mesh(
+      new THREE.SphereGeometry(40, 20, 14),
+      new THREE.MeshBasicMaterial({ color: '#4be0c0', transparent: true, opacity: 0.16, depthWrite: false }),
+    );
+    this.shield.position.set(0, 26, 0);
+    this.shield.visible = false;
+    this.group.add(this.shield);
+
+    this.buildFallback(tread);
+    void loadModel(tank.cls).then((scene) => this.attach(scene, tread)).catch(() => {});
+    this.redrawBar(name);
+  }
+
+  private buildFallback(tread: THREE.Texture): void {
+    const paint = new THREE.MeshStandardMaterial({ color: this.tank.paint, roughness: 0.5, metalness: 0.15 });
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(46, 12, 22), paint);
+    hull.position.y = 16;
+    hull.castShadow = true;
+    this.rig.add(hull);
+    const tur = new THREE.Mesh(new THREE.CylinderGeometry(10, 11, 9, 14), paint);
+    tur.position.y = 27;
+    tur.castShadow = true;
+    this.rig.add(tur);
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(32, 3.4, 3.4), new THREE.MeshStandardMaterial({ color: '#8a8580', metalness: 0.7, roughness: 0.35 }));
+    bar.position.set(16, 0, 0);
+    tur.add(bar);
+    this.barrel = bar;
+    this.barrelBaseX = 16;
+    const tm = new THREE.MeshStandardMaterial({ color: '#141416', roughness: 0.85, map: tread });
+    for (const sz of [12, -12]) {
+      const tr = new THREE.Mesh(new THREE.BoxGeometry(50, 10, 6), tm);
+      tr.position.set(0, 6, sz);
+      tr.castShadow = true;
+      this.rig.add(tr);
+      this.tracks.push(tr);
+    }
+  }
+
+  private attach(scene: THREE.Group, tread: THREE.Texture): void {
+    this.rig.clear();
+    this.wheels = [];
+    this.tracks = [];
+    this.barrelBaseX = 0;
+    const clone = scene.clone(true);
+    clone.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        const m = mesh.material as THREE.MeshStandardMaterial;
+        if (m && m.name === 'Paint') {
+          const cm = m.clone();
+          cm.color.set(this.tank.paint);
+          mesh.material = cm;
+        } else if (m && m.name === 'Track') {
+          const cm = m.clone();
+          cm.map = tread;
+          mesh.material = cm;
+          this.tracks.push(mesh);
+        }
+      }
+      if (o.name.startsWith('Wheel')) this.wheels.push(o);
+      if (o.name === 'Barrel') this.barrel = o;
+    });
+    this.rig.add(clone);
+    if (this.dead) this.applyWreck();
+  }
+
+  private applyWreck(): void {
+    this.rig.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh) {
+        const m = mesh.material as THREE.MeshStandardMaterial;
+        if (m && m.color) m.color.multiplyScalar(0.28);
+      }
+    });
+    this.rig.rotation.z = 0.12;
+    this.marker.visible = false;
+    this.bar.visible = false;
+  }
+
+  redrawBar(name: string): void {
+    const t = this.tank;
+    if (t.hp === this.lastHp && name === this.lastName) return;
+    this.lastHp = t.hp;
+    this.lastName = name;
+    const ctx = this.barCtx;
+    ctx.clearRect(0, 0, 256, 80);
+    ctx.font = '700 30px Rubik, system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(8,6,14,0.85)';
+    ctx.strokeText(name, 128, 30);
+    ctx.fillStyle = t.human ? '#fff0d2' : '#ffc4ba';
+    ctx.fillText(name, 128, 30);
+    const pct = Math.max(0, t.hp / t.maxHp);
+    ctx.fillStyle = 'rgba(8,8,14,0.8)';
+    ctx.fillRect(48, 44, 160, 16);
+    ctx.fillStyle = pct > 0.55 ? '#5ee6a8' : pct > 0.28 ? '#ffd166' : '#ff6b6b';
+    ctx.fillRect(50, 46, Math.max(3, 156 * pct), 12);
+    if (t.maxArmor > 0) {
+      ctx.fillStyle = '#9aa4b2';
+      ctx.fillRect(50, 62, 156 * Math.max(0, t.armor / t.maxArmor), 5);
+    }
+    this.barTex.needsUpdate = true;
+  }
+
+  kick(): void {
+    this.recoil = 7;
+    this.suspV -= 26;
+  }
+
+  update(dt: number, time: number, active: boolean, groundY: number, name: string): void {
+    const t = this.tank;
+    this.group.position.set(t.x, Y(t.y), 0);
+    this.group.rotation.y = t.facing === 1 ? 0 : Math.PI;
+
+    if (!t.alive) {
+      if (!this.dead) {
+        this.dead = true;
+        this.applyWreck();
+      }
+      return;
+    }
+    this.redrawBar(name);
+    this.shield.visible = t.shield;
+    if (t.shield) {
+      (this.shield.material as THREE.MeshBasicMaterial).opacity = 0.12 + 0.06 * Math.sin(time * 6 + t.id);
+    }
+
+    // suspension spring toward ground + idle engine shake
+    const target = 0;
+    this.suspV += (target - this.susp) * 90 * dt - this.suspV * 8 * dt;
+    this.susp += this.suspV * dt;
+    const idle = Math.sin(time * 22 + t.id * 3) * 0.35;
+    this.rig.position.y = this.susp + idle;
+    this.rig.rotation.z = -t.tilt * t.facing;
+
+    // turret/barrel ease into place
+    const want = t.angle;
+    this.visAngle += (want - this.visAngle) * Math.min(1, dt * 12);
+    if (this.barrel) {
+      this.recoil = Math.max(0, this.recoil - dt * 34);
+      this.barrel.rotation.z = (this.visAngle * Math.PI) / 180;
+      this.barrel.position.x = this.barrelBaseX - this.recoil;
+    }
+
+    // wheels + tracks roll with movement
+    const dx = t.x - t.prevX;
+    this.wheelSpin += dx / 6;
+    for (const w of this.wheels) w.rotation.z = -this.wheelSpin;
+    for (const tr of this.tracks) {
+      const m = tr.material as THREE.MeshStandardMaterial;
+      if (m.map) m.map.offset.x = -this.wheelSpin * 0.16;
+    }
+
+    this.marker.position.y = 62 + Math.sin(time * 3 + t.id) * 1.5;
+    this.marker.rotation.y = time * 0.8;
+    (this.bar.material as THREE.SpriteMaterial).opacity = active ? 1 : 0.82;
+    void groundY;
+  }
+
+  dispose(): void {
+    this.barTex.dispose();
+  }
+}
+
+/* ---------------------------------------------------------- projectile */
+
+class ProjectileView {
+  group = new THREE.Group();
+  trail: THREE.Line;
+  private body: THREE.Mesh;
+  private glow: THREE.Sprite;
+  private trailGeo: THREE.BufferGeometry;
+  private trailPos: Float32Array;
+
+  constructor(weapon: WeaponId) {
+    const def = WEAPONS[weapon];
+    const color = hex(def.color);
+    let geo: THREE.BufferGeometry;
+    if (weapon === 'nuke' || weapon === 'babyNuke') geo = new THREE.SphereGeometry(6, 12, 10);
+    else if (weapon === 'roller' || weapon === 'bouncer') geo = new THREE.SphereGeometry(4.5, 12, 10);
+    else if (weapon === 'dirt') geo = new THREE.IcosahedronGeometry(5, 0);
+    else geo = new THREE.ConeGeometry(3, 12, 10);
+    this.body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.7, roughness: 0.4 }));
+    this.group.add(this.body);
+    this.glow = new THREE.Sprite(new THREE.SpriteMaterial({ color, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.glow.scale.setScalar(22);
+    this.group.add(this.glow);
+    this.trailPos = new Float32Array(140 * 3);
+    this.trailGeo = new THREE.BufferGeometry();
+    this.trailGeo.setAttribute('position', new THREE.BufferAttribute(this.trailPos, 3));
+    this.trail = new THREE.Line(this.trailGeo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.5 }));
+    this.trail.frustumCulled = false;
+  }
+
+  update(p: Projectile, alpha: number): void {
+    const x = p.prevX + (p.x - p.prevX) * alpha;
+    const y = p.prevY + (p.y - p.prevY) * alpha;
+    this.group.position.set(x, Y(y), 0);
+    const ang = Math.atan2(-(p.vy), p.vx);
+    this.body.rotation.z = ang - Math.PI / 2;
+    const n = Math.min(p.trail.length, 140);
+    for (let i = 0; i < n; i++) {
+      const pt = p.trail[p.trail.length - n + i]!;
+      this.trailPos[i * 3] = pt.x;
+      this.trailPos[i * 3 + 1] = Y(pt.y);
+      this.trailPos[i * 3 + 2] = -2;
+    }
+    this.trailGeo.setDrawRange(0, n);
+    (this.trailGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+  }
+}
+
+/* ------------------------------------------------------------- renderer */
+
+export interface DrawOpts {
+  preview: boolean;
+  alpha?: number;
+  reduceMotion?: boolean;
+  nameFor?: (t: Tank) => string;
 }
 
 export class Renderer {
-  private ctx: CanvasRenderingContext2D;
+  private renderer: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private camera: THREE.PerspectiveCamera;
+  private cssW = 1;
+  private cssH = 1;
   private dpr = 1;
-  private scale = 1;
-  private offX = 0;
-  private offY = 0;
-  private particles: Particle[] = [];
-  private scorches: Scorch[] = [];
-  private stars: Star[] = [];
+
+  private soft: PointCloud;
+  private glow: PointCloud;
+  private debris: Debris;
+  private effects: Effect[] = [];
+  private tankViews = new Map<number, TankView>();
+  private projViews = new Map<number, ProjectileView>();
+  private tread: THREE.Texture;
+
+  private terrainMesh: THREE.Mesh | null = null;
+  private terrainTop: THREE.Mesh | null = null;
+  private rim: THREE.Line | null = null;
+  private origH: Float32Array = new Float32Array(0);
+  private bridgeMeshes: THREE.Mesh[] = [];
+  private lavaMeshes: THREE.Mesh[] = [];
+  private props = new THREE.Group();
+  private ridges = new THREE.Group();
+  private sky: THREE.Mesh | null = null;
+  private key: THREE.DirectionalLight;
+  private hemi: THREE.HemisphereLight;
+  private previewLine: THREE.Line;
+  private lastTrailLine: THREE.Line;
+
+  private arena: ArenaId = 'desert';
+  private seed = 1;
+  private time = 0;
+  private lastNow = 0;
   private shake = 0;
   private flash = 0;
-  private time = 0;
-  private tankFlash = new Map<number, number>();
-  private ridgeFar: number[] = [];
-  private ridgeNear: number[] = [];
-  private seed = 1;
-  private lastNow = 0;
-  private previewCache: Array<{ x: number; y: number }> = [];
+  private flashMesh: THREE.Mesh;
+
+  // camera state
+  private fx = WORLD.w / 2;
+  private fy = 320;
+  private scale = 1;
+  private userPanX = 0;
+  private userPanY = 0;
+  private userZoom = 1;
+  private impactZoom = 0;
+  private impactX = 0;
+  private impactY = 0;
+  private quality: 'high' | 'medium' | 'low' = 'high';
+  private frameAvg = 16;
+  ready: Promise<void>;
 
   constructor(private canvas: HTMLCanvasElement) {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D is not available');
-    this.ctx = ctx;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.camera = new THREE.PerspectiveCamera(38, 1, 1, 5000);
+    this.scene.fog = new THREE.FogExp2('#c96a4a', 0.00085);
+
+    this.soft = new PointCloud(900, false);
+    this.glow = new PointCloud(700, true);
+    this.debris = new Debris(220);
+    this.scene.add(this.soft.points, this.glow.points, this.debris.mesh, this.props, this.ridges);
+    this.tread = treadTexture();
+
+    this.key = new THREE.DirectionalLight('#ffc07a', 2.4);
+    this.key.position.set(WORLD.w * 0.7, 320, 420);
+    this.key.castShadow = true;
+    this.key.shadow.mapSize.set(2048, 2048);
+    const sc = this.key.shadow.camera;
+    sc.left = -700; sc.right = 700; sc.top = 700; sc.bottom = -700; sc.near = 1; sc.far = 2000;
+    this.key.shadow.bias = -0.0004;
+    this.scene.add(this.key, this.key.target);
+    this.hemi = new THREE.HemisphereLight('#5a4a70', '#241a18', 1.35);
+    this.scene.add(this.hemi);
+    this.scene.add(new THREE.AmbientLight('#ffffff', 0.22));
+
+    this.flashMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(6000, 4000),
+      new THREE.MeshBasicMaterial({ color: '#fff4dc', transparent: true, opacity: 0, depthTest: false, depthWrite: false }),
+    );
+    this.flashMesh.position.z = 900;
+    this.flashMesh.renderOrder = 999;
+    this.scene.add(this.flashMesh);
+
+    this.previewLine = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.LineDashedMaterial({ color: '#ffd68c', transparent: true, opacity: 0.7, dashSize: 6, gapSize: 5 }),
+    );
+    this.previewLine.frustumCulled = false;
+    this.scene.add(this.previewLine);
+    this.lastTrailLine = new THREE.Line(
+      new THREE.BufferGeometry(),
+      new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.16 }),
+    );
+    this.lastTrailLine.frustumCulled = false;
+    this.scene.add(this.lastTrailLine);
+
     this.resize();
+    this.ready = Promise.all(
+      ['scout', 'standard', 'heavy', 'artillery', 'engineer'].map((c) => loadModel(c).catch(() => null)),
+    ).then(() => undefined);
   }
 
   resize(): void {
     const rect = this.canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.round(rect.width));
-    const h = Math.max(1, Math.round(rect.height));
-    this.dpr = Math.min(2, window.devicePixelRatio || 1);
-    this.canvas.width = Math.round(w * this.dpr);
-    this.canvas.height = Math.round(h * this.dpr);
-    const cw = this.canvas.width;
-    const ch = this.canvas.height;
-    // Contain-fit the whole battlefield, letterboxed and centred.
-    this.scale = Math.min(cw / WORLD.w, ch / WORLD.h);
-    this.offX = (cw - WORLD.w * this.scale) / 2;
-    this.offY = (ch - WORLD.h * this.scale) / 2;
+    this.cssW = Math.max(1, rect.width);
+    this.cssH = Math.max(1, rect.height);
+    this.dpr = Math.min(this.quality === 'low' ? 1 : this.quality === 'medium' ? 1.5 : 2, window.devicePixelRatio || 1);
+    this.renderer.setPixelRatio(this.dpr);
+    this.renderer.setSize(this.cssW, this.cssH, false);
+    this.camera.aspect = this.cssW / this.cssH;
+    this.camera.updateProjectionMatrix();
   }
 
-  /** Call when a new battlefield loads so stale debris/scorch clear. */
-  reset(seed: number): void {
+  setQuality(q: 'high' | 'medium' | 'low'): void {
+    this.quality = q;
+    this.renderer.shadowMap.enabled = q !== 'low';
+    this.key.castShadow = q !== 'low';
+    this.key.shadow.mapSize.set(q === 'high' ? 2048 : 1024, q === 'high' ? 2048 : 1024);
+    if (this.key.shadow.map) {
+      this.key.shadow.map.dispose();
+      this.key.shadow.map = null;
+    }
+    this.resize();
+  }
+
+  reset(seed: number, arena: ArenaId = 'desert'): void {
     this.seed = seed;
-    this.particles = [];
-    this.scorches = [];
+    this.arena = arena;
+    this.time = 0;
     this.shake = 0;
     this.flash = 0;
-    this.tankFlash.clear();
-    const rnd = (n: number) => {
-      let x = Math.sin(n * 127.1 + seed * 311.7) * 43758.5453;
-      x = x - Math.floor(x);
-      return x;
-    };
-    this.stars = Array.from({ length: SKY_STARS }, (_, i) => ({
-      x: rnd(i * 3 + 1) * WORLD.w,
-      y: rnd(i * 3 + 2) * WORLD.h * 0.5,
-      r: 0.6 + rnd(i * 3 + 3) * 1.5,
-      phase: rnd(i * 7) * Math.PI * 2,
-    }));
-    this.ridgeFar = Array.from({ length: 49 }, (_, i) => 150 + rnd(i + 100) * 70);
-    this.ridgeNear = Array.from({ length: 49 }, (_, i) => 240 + rnd(i + 200) * 65);
+    this.soft.clear();
+    this.glow.clear();
+    this.debris.clear();
+    for (const e of this.effects) this.scene.remove(e.obj);
+    this.effects = [];
+    for (const v of this.tankViews.values()) {
+      this.scene.remove(v.group);
+      v.dispose();
+    }
+    this.tankViews.clear();
+    for (const v of this.projViews.values()) this.scene.remove(v.group, v.trail);
+    this.projViews.clear();
+    this.userPanX = 0;
+    this.userPanY = 0;
+    this.userZoom = 1;
+    this.impactZoom = 0;
+    this.buildArena();
   }
+
+  /* ------------------------------------------------------- arena build */
+
+  private buildArena(): void {
+    const a = ARENAS[this.arena];
+    (this.scene.fog as THREE.FogExp2).color.set(a.fog);
+    this.key.color.set(a.keyLight);
+    this.hemi.color.set(a.ambient);
+    this.hemi.groundColor.set(a.strata[2]);
+
+    // sky gradient plane
+    if (this.sky) this.scene.remove(this.sky);
+    const skyMat = new THREE.ShaderMaterial({
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      uniforms: {
+        c0: { value: hex(a.sky[0]) }, c1: { value: hex(a.sky[1]) },
+        c2: { value: hex(a.sky[2]) }, c3: { value: hex(a.sky[3]) },
+        sun: { value: hex(a.sun) }, sunPos: { value: new THREE.Vector2(a.sunX, a.sunY) },
+        night: { value: this.arena === 'city' ? 1 : 0 },
+      },
+      vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      fragmentShader: `
+        varying vec2 vUv; uniform vec3 c0,c1,c2,c3,sun; uniform vec2 sunPos; uniform float night;
+        float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
+        void main(){
+          float t = 1.0 - vUv.y;
+          vec3 col = t<0.4 ? mix(c0,c1,t/0.4) : t<0.72 ? mix(c1,c2,(t-0.4)/0.32) : mix(c2,c3,(t-0.72)/0.28);
+          vec2 sp = vec2(sunPos.x, 1.0-sunPos.y);
+          float d = distance(vUv*vec2(2.2,1.0), sp*vec2(2.2,1.0));
+          col += sun * (0.5*exp(-d*7.0) + 0.18*exp(-d*2.2));
+          if (night>0.5) {
+            vec2 g = floor(vUv*vec2(220.0,120.0));
+            float s = step(0.992, hash(g));
+            col += vec3(s)*0.7*smoothstep(0.5,0.0,t);
+          }
+          gl_FragColor = vec4(col,1.0);
+        }`,
+    });
+    this.sky = new THREE.Mesh(new THREE.PlaneGeometry(5200, 3000), skyMat);
+    this.sky.position.set(WORLD.w / 2, 400, -1800);
+    this.scene.add(this.sky);
+
+    // parallax ridges
+    this.ridges.clear();
+    const rnd = (n: number) => {
+      const x = Math.sin(n * 127.1 + this.seed * 311.7) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    const ridge = (z: number, base: number, amp: number, color: string, phase: number) => {
+      const shape = new THREE.Shape();
+      shape.moveTo(-600, -900);
+      for (let i = 0; i <= 60; i++) {
+        const x = -600 + (i / 60) * (WORLD.w + 1200);
+        const y = base + Math.sin(i * 0.5 + phase) * amp * 0.5 + rnd(i + phase * 10) * amp;
+        shape.lineTo(x, y);
+      }
+      shape.lineTo(WORLD.w + 600, -900);
+      shape.closePath();
+      const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color, fog: true }));
+      m.position.z = z;
+      this.ridges.add(m);
+    };
+    ridge(-520, -360, 120, a.ridgeFar, 1);
+    ridge(-320, -430, 90, a.ridgeNear, 4);
+
+    // props
+    this.props.clear();
+    const propMat = new THREE.MeshStandardMaterial({ color: a.prop === 'pine' ? '#2e5a40' : a.prop === 'cactus' ? '#3e7a4a' : a.prop === 'ruin' ? '#3a4048' : a.prop === 'spire' ? '#7a4030' : '#2a1a1e', roughness: 0.9 });
+    for (let i = 0; i < 16; i++) {
+      const x = 30 + rnd(i * 3 + 50) * (WORLD.w - 60);
+      const gy = WORLD.h * 0.62;
+      let geo: THREE.BufferGeometry;
+      const h = 16 + rnd(i + 9) * 26;
+      if (a.prop === 'pine' || a.prop === 'spire' || a.prop === 'vent') geo = new THREE.ConeGeometry(6 + rnd(i) * 4, h, 7);
+      else if (a.prop === 'ruin') geo = new THREE.BoxGeometry(12, h, 10);
+      else geo = new THREE.CylinderGeometry(3, 4, h, 7);
+      const m = new THREE.Mesh(geo, propMat);
+      m.position.set(x, Y(gy) + h / 2 - 2, -40 - rnd(i + 2) * 60);
+      m.userData.h = h;
+      m.castShadow = true;
+      this.props.add(m);
+    }
+
+    this.buildTerrain();
+    this.buildBridgesLava();
+  }
+
+  private terrainGeo: { pos: Float32Array; col: Float32Array; idx: Uint32Array; cols: number; rows: number } | null = null;
+
+  private buildTerrain(): void {
+    if (this.terrainMesh) this.scene.remove(this.terrainMesh);
+    if (this.terrainTop) this.scene.remove(this.terrainTop);
+    if (this.rim) this.scene.remove(this.rim);
+    const cols = Math.floor(WORLD.w / WORLD.step) + 1;
+    this.origH = new Float32Array(cols);
+    const rows = 8;
+    const pos = new Float32Array(cols * rows * 3);
+    const col = new Float32Array(cols * rows * 3);
+    const idx: number[] = [];
+    for (let i = 0; i < cols; i++) {
+      for (let r = 0; r < rows; r++) {
+        const v = (i * rows + r) * 3;
+        pos[v] = i * WORLD.step;
+        pos[v + 2] = 0;
+      }
+    }
+    for (let i = 0; i < cols - 1; i++) {
+      for (let r = 0; r < rows - 1; r++) {
+        const a = i * rows + r, b = (i + 1) * rows + r, c = (i + 1) * rows + r + 1, d = i * rows + r + 1;
+        idx.push(a, b, c, a, c, d);
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+    this.terrainMesh = new THREE.Mesh(geo, mat);
+    this.terrainMesh.receiveShadow = true;
+    this.scene.add(this.terrainMesh);
+    this.terrainGeo = { pos, col, idx: new Uint32Array(idx), cols, rows };
+
+    // top plateau cap receding in z
+    const topPos = new Float32Array(cols * 2 * 3);
+    const topIdx: number[] = [];
+    for (let i = 0; i < cols - 1; i++) {
+      const a = i * 2, b = (i + 1) * 2, c = (i + 1) * 2 + 1, d = i * 2 + 1;
+      topIdx.push(a, b, c, a, c, d);
+    }
+    const topGeo = new THREE.BufferGeometry();
+    topGeo.setAttribute('position', new THREE.BufferAttribute(topPos, 3));
+    topGeo.setIndex(topIdx);
+    topGeo.computeVertexNormals();
+    this.terrainTop = new THREE.Mesh(topGeo, new THREE.MeshStandardMaterial({ color: ARENAS[this.arena].strata[0], roughness: 1 }));
+    this.terrainTop.receiveShadow = true;
+    this.scene.add(this.terrainTop);
+
+    const rimGeo = new THREE.BufferGeometry();
+    rimGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cols * 3), 3));
+    this.rim = new THREE.Line(rimGeo, new THREE.LineBasicMaterial({ color: ARENAS[this.arena].rim, transparent: true, opacity: 0.85 }));
+    this.rim.frustumCulled = false;
+    this.scene.add(this.rim);
+  }
+
+  private syncTerrain(state: GameState): void {
+    if (!this.terrainGeo || !this.terrainMesh || !this.terrainTop || !this.rim) return;
+    const t = state.terrain;
+    const a = ARENAS[this.arena];
+    const { pos, col, cols, rows } = this.terrainGeo;
+    const cTop = hex(a.strata[0]), cEarth = hex(a.strata[1]), cRock = hex(a.strata[2]), cFresh = hex(a.strata[3]);
+    // duplicated depths create crisp seams between strata bands
+    const depths = [0, 18, 18, 70, 70, 180, 360, 760];
+    const band = [0, 0, 1, 1, 2, 2, 2, 2];
+    for (let i = 0; i < cols; i++) {
+      const x = i * WORLD.step;
+      const surf = t.h[i]!;
+      this.origH[i] = this.origH[i] || surf;
+      const carved = surf > this.origH[i]! + 3;
+      for (let r = 0; r < rows; r++) {
+        const v = (i * rows + r) * 3;
+        const wy = Math.min(WORLD.h + 340, surf + depths[r]!);
+        pos[v] = x;
+        pos[v + 1] = Y(wy);
+        const b = band[r]!;
+        const c = b === 0 ? (carved ? cFresh : cTop) : b === 1 ? cEarth : cRock;
+        const shade = 1 - b * 0.1;
+        col[v] = c.r * shade;
+        col[v + 1] = c.g * shade;
+        col[v + 2] = c.b * shade;
+      }
+    }
+    (this.terrainMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.terrainMesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    this.terrainMesh.geometry.computeVertexNormals();
+
+    const topPos = this.terrainTop.geometry.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < cols; i++) {
+      const x = i * WORLD.step;
+      const sy = Y(t.h[i]!);
+      topPos.setXYZ(i * 2, x, sy, 0);
+      topPos.setXYZ(i * 2 + 1, x, sy, -70);
+    }
+    topPos.needsUpdate = true;
+    this.terrainTop.geometry.computeVertexNormals();
+    (this.terrainTop.material as THREE.MeshStandardMaterial).color.set(carvedTopColor(t, this.origH, a.strata[0], a.strata[3]));
+
+    const rimPos = this.rim.geometry.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < cols; i++) rimPos.setXYZ(i, i * WORLD.step, Y(t.h[i]!), 1);
+    rimPos.needsUpdate = true;
+
+    for (const prop of this.props.children) {
+      const h = (prop.userData.h as number) ?? 20;
+      prop.position.y = Y(t.y(prop.position.x)) + h / 2 - 2;
+    }
+  }
+
+  private buildBridgesLava(): void {
+    for (const m of this.bridgeMeshes) this.scene.remove(m);
+    for (const m of this.lavaMeshes) this.scene.remove(m);
+    this.bridgeMeshes = [];
+    this.lavaMeshes = [];
+  }
+
+  private syncBridgesLava(state: GameState): void {
+    const t = state.terrain;
+    while (this.bridgeMeshes.length < t.bridges.length) {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 6, 26), new THREE.MeshStandardMaterial({ color: '#6a4a30', roughness: 0.8 }));
+      m.castShadow = true;
+      this.scene.add(m);
+      this.bridgeMeshes.push(m);
+    }
+    t.bridges.forEach((b, i) => {
+      const m = this.bridgeMeshes[i]!;
+      m.visible = b.alive;
+      m.scale.x = b.x1 - b.x0;
+      m.position.set((b.x0 + b.x1) / 2, Y(b.y) + 3, -10);
+    });
+    while (this.lavaMeshes.length < t.lava.length) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 30), new THREE.MeshBasicMaterial({ color: '#ff5a1e', transparent: true, opacity: 0.92 }));
+      m.rotation.x = -Math.PI / 2;
+      this.scene.add(m);
+      this.lavaMeshes.push(m);
+    }
+    t.lava.forEach((l, i) => {
+      const m = this.lavaMeshes[i]!;
+      m.scale.x = l.x1 - l.x0;
+      m.position.set((l.x0 + l.x1) / 2, Y(l.level) + 1, -10);
+      (m.material as THREE.MeshBasicMaterial).color.setHSL(0.04, 1, 0.5 + 0.08 * Math.sin(this.time * 3 + i));
+    });
+  }
+
+  /* ---------------------------------------------------------- events */
 
   handleEvents(events: GameEvent[], state: GameState): void {
     for (const ev of events) {
       switch (ev.type) {
         case 'fire': {
           const def = WEAPONS[ev.weapon];
-          this.spawnMuzzle(ev.x, ev.y, def.color);
+          this.muzzle(ev.x, ev.y, def.color);
+          const v = this.tankViews.get(ev.owner);
+          if (v) v.kick();
           break;
         }
+        case 'explode':
+          this.explode(ev.x, ev.y, ev.radius, ev.weapon, state);
+          break;
+        case 'barrel':
+          this.explode(ev.x, ev.y, ev.radius, 'missile', state);
+          break;
+        case 'dirt':
+          this.debris.burst(ev.x, ev.y - 10, 14, 150, hex(ARENAS[this.arena].strata[1]));
+          break;
+        case 'bounce':
+          this.sparkBurst(ev.x, ev.y, '#7ae08a', 8, 160);
+          break;
         case 'split':
-          for (let i = 0; i < 10; i++) this.spawnSpark(ev.x, ev.y, '#ffd9e8', 90, 240);
+          this.sparkBurst(ev.x, ev.y, '#ffd9e8', 12, 220);
           break;
-        case 'explode': {
-          const r = ev.radius;
-          const big = r >= 90;
-          this.shake = Math.max(this.shake, Math.min(26, 3 + r * 0.12));
-          this.flash = Math.max(this.flash, big ? 0.75 : r > 55 ? 0.33 : 0.16);
-          const sx = ev.x;
-          const sy = Math.min(ev.y, state.terrain.y(ev.x));
-          this.scorches.push({ x: sx, y: sy, r: r * 1.05 });
-          if (this.scorches.length > 60) this.scorches.shift();
-          const smokeN = Math.round(7 + r * 0.12);
-          for (let i = 0; i < smokeN; i++) {
-            const ang = Math.random() * Math.PI * 2;
-            const sp = (0.3 + Math.random() * 0.8) * r * 0.9;
-            this.particles.push({
-              kind: 'smoke',
-              x: ev.x + Math.cos(ang) * r * 0.15,
-              y: ev.y + Math.sin(ang) * r * 0.1,
-              vx: Math.cos(ang) * sp,
-              vy: Math.sin(ang) * sp - r * 0.25,
-              life: 0,
-              maxLife: 0.9 + Math.random() * 1.1 + (r > 90 ? 0.7 : 0),
-              size: 10 + Math.random() * (r * 0.22),
-              color: r > 90 ? '#3a2b34' : '#4a3330',
-              rot: Math.random() * 6,
-              vr: (Math.random() - 0.5) * 0.4,
-              grav: -10,
-            });
-          }
-          const sparkN = Math.round(8 + r * 0.22);
-          for (let i = 0; i < sparkN; i++) {
-            this.spawnSpark(ev.x, ev.y, Math.random() < 0.5 ? '#ffd166' : '#ff7b3d', 140, 60 + r * 5.5);
-          }
-          const debrisN = Math.round(3 + r * 0.1);
-          for (let i = 0; i < debrisN; i++) {
-            const ang = -Math.PI * (0.15 + Math.random() * 0.7);
-            const sp = 80 + Math.random() * (110 + r * 1.5);
-            this.particles.push({
-              kind: 'debris',
-              x: ev.x + (Math.random() - 0.5) * r * 0.3,
-              y: ev.y - 2,
-              vx: Math.cos(ang) * sp,
-              vy: Math.sin(ang) * sp,
-              life: 0,
-              maxLife: 0.9 + Math.random() * 0.9,
-              size: 2.5 + Math.random() * 3.5,
-              color: ['#6b4a3a', '#4d3330', '#8a5a3c'][Math.floor(Math.random() * 3)]!,
-              rot: Math.random() * 6,
-              vr: (Math.random() - 0.5) * 10,
-              grav: 420,
-            });
-          }
-          this.particles.push({
-            kind: 'ring',
-            x: ev.x,
-            y: ev.y,
-            vx: 0,
-            vy: 0,
-            life: 0,
-            maxLife: 0.42,
-            size: r * 0.2,
-            color: r > 90 ? '#fff2c2' : '#ffcf8a',
-            rot: 0,
-            vr: 0,
-            grav: 0,
-          });
-          this.particles.push({
-            kind: 'flash',
-            x: ev.x,
-            y: ev.y,
-            vx: 0,
-            vy: 0,
-            life: 0,
-            maxLife: r > 90 ? 0.32 : 0.18,
-            size: r * 0.9,
-            color: ev.weapon === 'napalm' ? '#ff9a2e' : '#fff1c9',
-            rot: 0,
-            vr: 0,
-            grav: 0,
-          });
-          if (ev.weapon === 'napalm') {
-            for (let i = 0; i < 12; i++) this.spawnEmber(ev.x + (Math.random() - 0.5) * r * 2, ev.y);
-          }
-          break;
-        }
         case 'damage': {
-          this.tankFlash.set(ev.tankId, this.time);
-          this.particles.push({
-            kind: 'text',
-            x: ev.x + (Math.random() - 0.5) * 16,
-            y: ev.y - 20,
-            vx: 0,
-            vy: -40,
-            life: 0,
-            maxLife: 1.15,
-            size: ev.killed ? 26 : 17,
-            color: ev.killed ? '#ff6b6b' : '#ffe0a3',
-            rot: 0,
-            vr: 0,
-            grav: 0,
-            text: ev.killed ? `-${ev.amount} ✕` : `-${ev.amount}`,
-          });
+          const v = this.tankViews.get(ev.tankId);
+          if (v) v.kick();
+          this.sparkBurst(ev.x, ev.y, ev.killed ? '#ff6b6b' : '#ffe0a3', ev.killed ? 22 : 8, 220);
           break;
         }
         case 'burn':
-          for (let i = 0; i < 6; i++) this.spawnEmber(ev.x + (Math.random() - 0.5) * 24, ev.y);
-          this.particles.push({
-            kind: 'text',
-            x: ev.x,
-            y: ev.y - 22,
-            vx: 0,
-            vy: -34,
-            life: 0,
-            maxLife: 1,
-            size: 15,
-            color: '#ff9f43',
-            rot: 0,
-            vr: 0,
-            grav: 0,
-            text: '-9',
-          });
+        case 'lava':
+          this.emberBurst(ev.x, ev.y, 8);
+          break;
+        case 'fall':
+          this.debris.burst(ev.x, ev.y, 8, 120, hex('#8a6a58'));
+          break;
+        case 'bridge': {
+          const cx = (ev.x0 + ev.x1) / 2;
+          this.debris.burst(cx, ev.y, 26, 220, hex('#6a4a30'));
+          this.shake = Math.max(this.shake, 12);
+          break;
+        }
+        case 'crateLand':
+          this.sparkBurst(ev.x, ev.y, '#ffd166', 6, 90);
+          break;
+        case 'cratePickup':
+          this.sparkBurst(ev.x, ev.y - 20, '#5ee6a8', 14, 160);
           break;
         case 'shield': {
           const t = state.tanks[ev.tankId];
-          if (t) {
-            for (let i = 0; i < 16; i++) {
-              const a = (i / 16) * Math.PI * 2;
-              this.particles.push({
-                kind: 'spark',
-                x: t.x + Math.cos(a) * 26,
-                y: t.y - 16 + Math.sin(a) * 26,
-                vx: Math.cos(a) * 70,
-                vy: Math.sin(a) * 70,
-                life: 0,
-                maxLife: 0.45,
-                size: 2,
-                color: '#4be0c0',
-                rot: 0,
-                vr: 0,
-                grav: 0,
-              });
-            }
-          }
+          if (t) this.sparkBurst(t.x, t.y - 20, '#4be0c0', 16, 120);
           break;
         }
-        case 'fall':
-          for (let i = 0; i < 8; i++) this.spawnSpark(ev.x, ev.y, '#8a6a58', 90, 300);
+        case 'emp': {
+          const t = state.tanks[ev.targetId];
+          if (t) this.sparkBurst(t.x, t.y - 20, '#8ff0ff', 20, 180);
           break;
+        }
         default:
           break;
       }
     }
   }
 
-  private spawnMuzzle(x: number, y: number, color: string): void {
-    for (let i = 0; i < 5; i++) {
-      this.particles.push({
-        kind: 'smoke',
-        x,
-        y,
-        vx: (Math.random() - 0.5) * 45,
-        vy: -20 - Math.random() * 35,
-        life: 0,
-        maxLife: 0.4 + Math.random() * 0.35,
-        size: 4 + Math.random() * 5,
-        color: '#c7b8a8',
-        rot: 0,
-        vr: 0,
-        grav: -12,
+  private muzzle(x: number, y: number, color: string): void {
+    const c = hex(color);
+    for (let i = 0; i < 6; i++) {
+      this.soft.emit({
+        x, y, z: 4, vx: (Math.random() - 0.5) * 50, vy: -25 - Math.random() * 40, vz: 0,
+        life: 0, max: 0.4 + Math.random() * 0.3, size: 6 + Math.random() * 6,
+        r: 0.78, g: 0.72, b: 0.66, grav: -14, drag: 1.2, grow: 2,
       });
     }
-    for (let i = 0; i < 7; i++) {
-      this.particles.push({
-        kind: 'spark',
-        x,
-        y,
-        vx: (Math.random() - 0.5) * 220,
-        vy: -Math.random() * 180,
-        life: 0,
-        maxLife: 0.28 + Math.random() * 0.22,
-        size: 2,
-        color,
-        rot: 0,
-        vr: 0,
-        grav: 200,
+    this.sparkBurst(x, y, color, 8, 220);
+    this.glow.emit({ x, y, z: 5, vx: 0, vy: 0, vz: 0, life: 0, max: 0.12, size: 30, r: c.r, g: c.g, b: c.b, grav: 0, drag: 0, grow: 1 });
+    this.shake = Math.max(this.shake, 2.4);
+  }
+
+  private sparkBurst(x: number, y: number, color: string, n: number, speed: number): void {
+    const c = hex(color);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = speed * (0.3 + Math.random() * 0.7);
+      this.glow.emit({
+        x, y, z: 3, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 40, vz: (Math.random() - 0.5) * 40,
+        life: 0, max: 0.3 + Math.random() * 0.5, size: 2 + Math.random() * 2,
+        r: c.r, g: c.g, b: c.b, grav: 300, drag: 0.4, grow: 0,
       });
     }
-    this.particles.push({
-      kind: 'flash',
-      x,
-      y,
-      vx: 0,
-      vy: 0,
-      life: 0,
-      maxLife: 0.12,
-      size: 26,
-      color,
-      rot: 0,
-      vr: 0,
-      grav: 0,
-    });
-    this.shake = Math.max(this.shake, 2.2);
   }
 
-  private spawnSpark(x: number, y: number, color: string, base: number, maxSpeed: number): void {
-    const ang = Math.random() * Math.PI * 2;
-    const sp = base * 0.4 + Math.random() * maxSpeed;
-    this.particles.push({
-      kind: 'spark',
-      x,
-      y,
-      vx: Math.cos(ang) * sp,
-      vy: Math.sin(ang) * sp - 40,
-      life: 0,
-      maxLife: 0.3 + Math.random() * 0.55,
-      size: 1.4 + Math.random() * 1.8,
-      color,
-      rot: 0,
-      vr: 0,
-      grav: 300,
-    });
+  private emberBurst(x: number, y: number, n: number): void {
+    for (let i = 0; i < n; i++) {
+      this.glow.emit({
+        x: x + (Math.random() - 0.5) * 24, y, z: 2, vx: (Math.random() - 0.5) * 26, vy: -30 - Math.random() * 70, vz: 0,
+        life: 0, max: 0.5 + Math.random() * 0.7, size: 2 + Math.random() * 2.4,
+        r: 1, g: 0.6 + Math.random() * 0.3, b: 0.2, grav: -40, drag: 0.3, grow: 0,
+      });
+    }
   }
 
-  private spawnEmber(x: number, y: number): void {
-    this.particles.push({
-      kind: 'ember',
-      x,
-      y,
-      vx: (Math.random() - 0.5) * 26,
-      vy: -30 - Math.random() * 70,
-      life: 0,
-      maxLife: 0.5 + Math.random() * 0.7,
-      size: 2 + Math.random() * 2.4,
-      color: Math.random() < 0.5 ? '#ffb347' : '#ff6b35',
-      rot: 0,
-      vr: 0,
-      grav: -40,
-    });
+  private explode(x: number, y: number, r: number, weapon: WeaponId, state: GameState): void {
+    const big = r >= 90;
+    this.shake = Math.max(this.shake, Math.min(26, 3 + r * 0.12));
+    this.flash = Math.max(this.flash, big ? 0.7 : r > 55 ? 0.3 : 0.14);
+    this.impactZoom = 0.55;
+    this.impactX = x;
+    this.impactY = y;
+    const sy = Math.min(y, state.terrain.y(x));
+    const def = WEAPONS[weapon];
+    const c = hex(def.color);
+
+    // flash
+    this.glow.emit({ x, y: sy, z: 6, vx: 0, vy: 0, vz: 0, life: 0, max: big ? 0.3 : 0.18, size: r * 1.4, r: 1, g: 0.95, b: 0.8, grav: 0, drag: 0, grow: 1.5 });
+    // fireball
+    const fb = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+    fb.position.set(x, Y(sy), 4);
+    this.scene.add(fb);
+    this.effects.push({ obj: fb, life: 0, max: 0.5, kind: 'fireball', r });
+    // shock ring
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 32), new THREE.MeshBasicMaterial({ color: '#ffcf8a', transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }));
+    ring.position.set(x, Y(sy), 5);
+    this.scene.add(ring);
+    this.effects.push({ obj: ring, life: 0, max: 0.45, kind: 'ring', r });
+    // crater heat glow
+    const glowDecal = new THREE.Mesh(new THREE.CircleGeometry(r * 0.7, 20), new THREE.MeshBasicMaterial({ color: '#ff6a2a', transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+    glowDecal.position.set(x, Y(state.terrain.y(x)) + 1, 1);
+    glowDecal.rotation.x = -Math.PI / 2;
+    this.scene.add(glowDecal);
+    this.effects.push({ obj: glowDecal, life: 0, max: 3.5, kind: 'glow', r });
+
+    // smoke column drifting with wind
+    const smokeN = Math.round(8 + r * 0.14);
+    for (let i = 0; i < smokeN; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = (0.3 + Math.random() * 0.8) * r * 0.8;
+      this.soft.emit({
+        x: x + Math.cos(a) * r * 0.15, y: sy + Math.sin(a) * r * 0.1, z: 2 + Math.random() * 8,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - r * 0.3, vz: (Math.random() - 0.5) * 20,
+        life: 0, max: 1 + Math.random() * 1.2 + (big ? 0.8 : 0), size: 12 + Math.random() * r * 0.24,
+        r: 0.28, g: 0.22, b: 0.2, grav: -12, drag: 0.7, grow: 2.4,
+      });
+    }
+    this.sparkBurst(x, sy, Math.random() < 0.5 ? '#ffd166' : '#ff7b3d', Math.round(10 + r * 0.24), 80 + r * 5);
+    this.debris.burst(x, sy, Math.round(4 + r * 0.12), 120 + r * 1.6, hex(ARENAS[this.arena].strata[1]));
+    if (weapon === 'napalm') for (let i = 0; i < 14; i++) this.emberBurst(x + (Math.random() - 0.5) * r * 2, sy, 1);
   }
 
-  private updateParticles(dt: number): void {
-    for (const p of this.particles) {
-      p.life += dt;
-      p.vy += p.grav * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.rot += p.vr * dt;
-      if (p.kind === 'smoke') {
-        p.vx *= 1 - 0.6 * dt;
+  /* ------------------------------------------------------------ camera */
+
+  pan(dx: number, dy: number): void {
+    this.userPanX += dx / this.scale;
+    this.userPanY += dy / this.scale;
+  }
+
+  zoom(factor: number): void {
+    this.userZoom = Math.max(0.5, Math.min(3, this.userZoom * factor));
+  }
+
+  resetView(): void {
+    this.userPanX = 0;
+    this.userPanY = 0;
+    this.userZoom = 1;
+  }
+
+  skipCinematic(): void {
+    this.impactZoom = 0;
+  }
+
+  private updateCamera(state: GameState, dt: number): void {
+    const cur = state.tanks[state.order[state.turnIndex]!]!;
+    const size = TANK_CLASSES[cur.cls].size;
+    const minScale = Math.max(this.cssW / 920, this.cssH / 760, 60 / (52 * size));
+    let targetScale = minScale;
+    let tx = cur.x;
+    let ty = cur.y - 120;
+
+    // While aiming, frame the nearest enemy too when both fit at a readable zoom.
+    if (state.phase === 'aim') {
+      const foes = state.tanks.filter((o) => o.alive && o.team !== cur.team);
+      foes.sort((a, b) => Math.abs(a.x - cur.x) - Math.abs(b.x - cur.x));
+      const foe = foes[0];
+      if (foe) {
+        const span = Math.abs(foe.x - cur.x) + 220;
+        const fitScale = this.cssW / span;
+        if (fitScale >= minScale * 0.92) {
+          targetScale = Math.max(minScale, fitScale);
+          tx = (cur.x + foe.x) / 2;
+          ty = (cur.y + foe.y) / 2 - 110;
+        }
       }
     }
-    this.particles = this.particles.filter((p) => p.life < p.maxLife);
-    this.shake = Math.max(0, this.shake - dt * 34 - this.shake * dt * 3.5);
-    this.flash = Math.max(0, this.flash - dt * 2.2);
-  }
 
-  private terrainPath(ctx: CanvasRenderingContext2D, terrain: GameState['terrain']): void {
-    ctx.beginPath();
-    ctx.moveTo(0, WORLD.h);
-    for (let i = 0; i < terrain.cols; i++) {
-      ctx.lineTo(i * WORLD.step, terrain.h[i]!);
+    const flying = state.phase === 'flying';
+    const p = state.projectile ?? state.extra[0];
+    if (flying && p) {
+      const shooter = state.tanks[p.owner];
+      tx = (p.x + (shooter ? shooter.x : p.x)) / 2;
+      ty = (p.y + (shooter ? shooter.y : p.y)) / 2 - 80;
+      targetScale *= 0.82;
+      const span = Math.abs(p.x - (shooter ? shooter.x : p.x)) + 240;
+      targetScale = Math.min(targetScale, this.cssW / span);
     }
-    ctx.lineTo(WORLD.w, WORLD.h);
-    ctx.closePath();
+    if (this.impactZoom > 0) {
+      tx = this.impactX;
+      ty = this.impactY - 60;
+      targetScale *= 1 + this.impactZoom * 0.5;
+      this.impactZoom = Math.max(0, this.impactZoom - dt * 1.4);
+    }
+    targetScale *= this.userZoom;
+    targetScale = Math.max(0.35, Math.min(4, targetScale));
+
+    const viewW = this.cssW / targetScale;
+    const viewH = this.cssH / targetScale;
+    tx = Math.max(viewW / 2 - 260, Math.min(WORLD.w - viewW / 2 + 260, tx));
+    tx += this.userPanX;
+    ty += this.userPanY;
+    ty = Math.max(-200, Math.min(WORLD.h + 120, ty));
+
+    const k = Math.min(1, dt * 5);
+    this.fx += (tx - this.fx) * k;
+    this.fy += (ty - this.fy) * k;
+    this.scale += (targetScale - this.scale) * Math.min(1, dt * 6);
+
+    const dist = viewH / (2 * TAN_HALF);
+    const shakeX = this.shake ? (Math.random() - 0.5) * this.shake * 1.4 : 0;
+    const shakeY = this.shake ? (Math.random() - 0.5) * this.shake * 1.1 : 0;
+    this.camera.position.set(this.fx + shakeX, Y(this.fy) + shakeY, dist);
+    this.camera.lookAt(this.fx + shakeX, Y(this.fy) + shakeY, 0);
+    this.key.target.position.set(this.fx, Y(this.fy), 0);
+    this.flashMesh.position.set(this.fx, Y(this.fy), dist - 10);
   }
 
-  draw(state: GameState, opts: { preview: boolean }): void {
+  /* -------------------------------------------------------------- draw */
+
+  draw(state: GameState, opts: DrawOpts): void {
     const now = performance.now() / 1000;
-    const dt = this.lastNow ? Math.min(0.05, now - this.lastNow) : 0;
+    const dt = this.lastNow ? Math.min(0.05, now - this.lastNow) : 0.016;
     this.lastNow = now;
     this.time += dt;
-    this.updateParticles(dt);
+    const reduce = !!opts.reduceMotion;
 
-    const ctx = this.ctx;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    // Extend sky above and earth below the logical world so letterboxing blends in.
-    ctx.fillStyle = '#070b1d';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    const worldTop = Math.max(0, this.offY);
-    if (worldTop > 0) {
-      const tg = ctx.createLinearGradient(0, 0, 0, worldTop);
-      tg.addColorStop(0, '#040814');
-      tg.addColorStop(1, '#070b1d');
-      ctx.fillStyle = tg;
-      ctx.fillRect(0, 0, this.canvas.width, worldTop);
-    }
-    const worldBot = this.offY + WORLD.h * this.scale;
-    if (worldBot < this.canvas.height) {
-      const bg = ctx.createLinearGradient(0, worldBot, 0, this.canvas.height);
-      bg.addColorStop(0, '#0e0912');
-      bg.addColorStop(0.6, '#09070f');
-      bg.addColorStop(1, '#04060e');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, worldBot, this.canvas.width, this.canvas.height - worldBot);
-    }
+    // auto quality from frame time
+    this.frameAvg = this.frameAvg * 0.95 + (dt * 1000) * 0.05;
+    if (this.frameAvg > 26 && this.quality === 'high') this.setQuality('medium');
+    else if (this.frameAvg > 34 && this.quality === 'medium') this.setQuality('low');
 
-    const shakeX = this.shake ? (Math.random() - 0.5) * this.shake * 1.6 : 0;
-    const shakeY = this.shake ? (Math.random() - 0.5) * this.shake * 1.3 : 0;
-    ctx.setTransform(this.scale, 0, 0, this.scale, this.offX + shakeX * this.scale, this.offY + shakeY * this.scale);
+    this.syncTerrain(state);
+    this.syncBridgesLava(state);
+    this.updateCamera(state, dt);
 
-    this.drawSky(ctx, state);
-    this.drawTerrain(ctx, state);
-    this.drawFires(ctx, state);
-    this.drawPreview(ctx, state, opts.preview);
-    this.drawTanks(ctx, state);
-    this.drawProjectiles(ctx, state);
-    this.drawParticles(ctx);
-    this.drawOverlay(ctx, state);
-  }
-
-  private drawSky(ctx: CanvasRenderingContext2D, state: GameState): void {
-    const h = WORLD.h;
-    const g = ctx.createLinearGradient(0, 0, 0, h * 0.8);
-    g.addColorStop(0, '#070b1d');
-    g.addColorStop(0.38, '#24143a');
-    g.addColorStop(0.68, '#7a2a44');
-    g.addColorStop(0.88, '#d75b34');
-    g.addColorStop(1, '#f08b4b');
-    ctx.fillStyle = g;
-    ctx.fillRect(0, 0, WORLD.w, h);
-
-    // Stars
-    for (const s of this.stars) {
-      const a = 0.35 + 0.45 * Math.abs(Math.sin(this.time * 0.7 + s.phase));
-      ctx.globalAlpha = a * Math.max(0, 1 - s.y / (h * 0.55));
-      ctx.fillStyle = '#ffe9c9';
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-
-    // Setting sun
-    const sunX = WORLD.w * 0.72;
-    const sunY = h * 0.58;
-    const glow = ctx.createRadialGradient(sunX, sunY, 10, sunX, sunY, 260);
-    glow.addColorStop(0, 'rgba(255,196,120,0.55)');
-    glow.addColorStop(0.35, 'rgba(255,140,90,0.22)');
-    glow.addColorStop(1, 'rgba(255,140,90,0)');
-    ctx.fillStyle = glow;
-    ctx.fillRect(sunX - 280, sunY - 260, 560, 420);
-    ctx.fillStyle = '#ffd48a';
-    ctx.beginPath();
-    ctx.arc(sunX, sunY, 62, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(240,120,70,0.28)';
-    ctx.beginPath();
-    ctx.arc(sunX, sunY + 6, 74, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Distant ridges
-    const drawRidge = (heights: number[], baseY: number, color: string, alpha: number) => {
-      ctx.globalAlpha = alpha;
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.moveTo(0, h);
-      const n = heights.length;
-      for (let i = 0; i < n; i++) {
-        const x = (i / (n - 1)) * WORLD.w;
-        ctx.lineTo(x, baseY - heights[i]! * 0.7);
+    const nameFor = opts.nameFor ?? ((t: Tank) => t.callsign);
+    const curId = state.order[state.turnIndex];
+    for (const t of state.tanks) {
+      let v = this.tankViews.get(t.id);
+      if (!v) {
+        v = new TankView(t, nameFor(t), this.tread);
+        this.tankViews.set(t.id, v);
+        this.scene.add(v.group);
       }
-      ctx.lineTo(WORLD.w, h);
-      ctx.closePath();
-      ctx.fill();
-      ctx.globalAlpha = 1;
-    };
-    drawRidge(this.ridgeFar, h * 0.78, '#2a1330', 0.75);
-    drawRidge(this.ridgeNear, h * 0.86, '#1c0f24', 0.9);
-
-    // Wind streaks
-    if (Math.abs(state.wind) > 0.4) {
-      const dir = Math.sign(state.wind);
-      const count = Math.min(10, Math.ceil(Math.abs(state.wind)));
-      ctx.strokeStyle = 'rgba(255,225,190,0.16)';
-      ctx.lineWidth = 1.4;
-      for (let i = 0; i < count; i++) {
-        const y = 60 + ((i * 97 + this.seed * 13) % 240);
-        const phase = (this.time * (0.25 + Math.abs(state.wind) * 0.04) + i * 0.37) % 1;
-        const x = dir > 0 ? phase * (WORLD.w + 200) - 100 : WORLD.w + 100 - phase * (WORLD.w + 200);
-        const len = 30 + Math.abs(state.wind) * 6;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.quadraticCurveTo(x + dir * len * 0.5, y - 5, x + dir * len, y + 2);
-        ctx.stroke();
+      v.update(dt, this.time, t.id === curId && state.phase !== 'over', state.terrain.y(t.x), nameFor(t));
+      // damage smoke
+      if (t.alive && t.hp / t.maxHp < 0.35 && Math.random() < 0.3) {
+        this.soft.emit({
+          x: t.x + (Math.random() - 0.5) * 16, y: t.y - 24, z: 2, vx: (Math.random() - 0.5) * 12, vy: -30 - Math.random() * 20, vz: 0,
+          life: 0, max: 0.9, size: 7, r: 0.2, g: 0.18, b: 0.18, grav: -16, drag: 0.6, grow: 2,
+        });
+      }
+      if (!t.alive && Math.random() < 0.2) {
+        this.soft.emit({
+          x: t.x + (Math.random() - 0.5) * 14, y: t.y - 18, z: 2, vx: (Math.random() - 0.5) * 10, vy: -26, vz: 0,
+          life: 0, max: 1.2, size: 8, r: 0.16, g: 0.15, b: 0.15, grav: -14, drag: 0.5, grow: 2.4,
+        });
+      }
+      // driving dust
+      if (t.alive && Math.abs(t.driveVel) > 4 && Math.random() < 0.6) {
+        const c = hex(ARENAS[this.arena].strata[0]);
+        this.soft.emit({
+          x: t.x - Math.sign(t.driveVel) * 22, y: t.y - 2, z: 3, vx: -Math.sign(t.driveVel) * 30, vy: -12 - Math.random() * 16, vz: 0,
+          life: 0, max: 0.6, size: 6, r: c.r, g: c.g, b: c.b, grav: -6, drag: 1, grow: 2,
+        });
       }
     }
-  }
 
-  private drawTerrain(ctx: CanvasRenderingContext2D, state: GameState): void {
-    const terrain = state.terrain;
-    this.terrainPath(ctx, terrain);
-    const g = ctx.createLinearGradient(0, WORLD.h * 0.35, 0, WORLD.h);
-    g.addColorStop(0, '#4a2c33');
-    g.addColorStop(0.35, '#2d1a25');
-    g.addColorStop(1, '#0e0912');
-    ctx.fillStyle = g;
-    ctx.fill();
-
-    // Scorch marks clipped to the ground.
-    ctx.save();
-    this.terrainPath(ctx, terrain);
-    ctx.clip();
-    for (const s of this.scorches) {
-      const sg = ctx.createRadialGradient(s.x, s.y, s.r * 0.1, s.x, s.y, s.r * 1.15);
-      sg.addColorStop(0, 'rgba(8,5,10,0.82)');
-      sg.addColorStop(0.6, 'rgba(12,7,12,0.4)');
-      sg.addColorStop(1, 'rgba(12,7,12,0)');
-      ctx.fillStyle = sg;
-      ctx.beginPath();
-      ctx.arc(s.x, s.y, s.r * 1.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-
-    // Rim light along the surface.
-    ctx.beginPath();
-    for (let i = 0; i < terrain.cols; i++) {
-      const x = i * WORLD.step;
-      const y = terrain.h[i]!;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    }
-    ctx.strokeStyle = 'rgba(255,176,110,0.55)';
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-    ctx.strokeStyle = 'rgba(255,220,180,0.16)';
-    ctx.lineWidth = 6;
-    ctx.stroke();
-  }
-
-  private drawFires(ctx: CanvasRenderingContext2D, state: GameState): void {
-    for (const fire of state.fires) {
-      for (let i = 0; i < 5; i++) {
-        const fx = fire.x + (i - 2) * 11;
-        const fy = state.terrain.y(fx);
-        const flick = Math.sin(this.time * 11 + i * 1.7 + fire.x) * 4;
-        const fh = 18 + Math.abs(Math.sin(this.time * 9 + i * 2.3)) * 16;
-        const fg = ctx.createLinearGradient(fx, fy, fx, fy - fh);
-        fg.addColorStop(0, 'rgba(255,90,20,0.9)');
-        fg.addColorStop(0.6, 'rgba(255,170,40,0.85)');
-        fg.addColorStop(1, 'rgba(255,240,160,0)');
-        ctx.fillStyle = fg;
-        ctx.beginPath();
-        ctx.moveTo(fx - 7, fy + 2);
-        ctx.quadraticCurveTo(fx + flick * 0.5, fy - fh * 0.6, fx + flick, fy - fh);
-        ctx.quadraticCurveTo(fx + 6, fy - fh * 0.5, fx + 7, fy + 2);
-        ctx.closePath();
-        ctx.fill();
-      }
-    }
-  }
-
-  private drawPreview(ctx: CanvasRenderingContext2D, state: GameState, enabled: boolean): void {
-    if (!enabled || state.phase !== 'aim') return;
-    const t = state.tanks[state.order[state.turnIndex]!]!;
-    if (!t.human || t.weapon === 'shield') return;
-    const arc = previewArc(state);
-    this.previewCache = arc;
-    ctx.save();
-    for (let i = 0; i < arc.length; i++) {
-      const p = arc[i]!;
-      const a = 0.62 * (1 - i / (arc.length + 4));
-      ctx.fillStyle = `rgba(255,214,140,${a})`;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, 2.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.restore();
-  }
-
-  private drawTanks(ctx: CanvasRenderingContext2D, state: GameState): void {
-    const current = state.order[state.turnIndex]!;
-    for (const tank of state.tanks) {
-      this.drawTank(ctx, tank, tank.id === current && state.phase !== 'over');
-    }
-  }
-
-  private drawTank(ctx: CanvasRenderingContext2D, tank: Tank, active: boolean): void {
-    const x = tank.x;
-    const y = tank.y;
-    const flashAge = this.time - (this.tankFlash.get(tank.id) ?? -10);
-    if (!tank.alive) {
-      // Wreck
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.scale(1.28, 1.28);
-      ctx.fillStyle = '#141017';
-      ctx.beginPath();
-      ctx.roundRect(-20, -12, 40, 12, 4);
-      ctx.fill();
-      ctx.fillStyle = '#2a2027';
-      ctx.beginPath();
-      ctx.roundRect(-13, -22, 18, 10, 3);
-      ctx.fill();
-      ctx.strokeStyle = 'rgba(120,110,120,0.4)';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(4, -18);
-      ctx.lineTo(20, -28);
-      ctx.stroke();
-      ctx.restore();
-      return;
-    }
-
-    if (active && tank.human) {
-      ctx.save();
-      const pulse = 0.5 + 0.35 * Math.sin(this.time * 5);
-      ctx.strokeStyle = `rgba(255,214,140,${pulse})`;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.ellipse(x, y + 1, 42, 10, 0, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.scale(1.28, 1.28);
-    if (flashAge < 0.18) {
-      ctx.fillStyle = 'rgba(255,255,255,0.55)';
-      ctx.beginPath();
-      ctx.ellipse(0, -16, 30, 22, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Shadow
-    ctx.fillStyle = 'rgba(0,0,0,0.35)';
-    ctx.beginPath();
-    ctx.ellipse(0, 2, 27, 5.5, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Tracks
-    ctx.fillStyle = '#16121b';
-    ctx.beginPath();
-    ctx.roundRect(-25, -10, 50, 12, 6);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.1)';
-    for (let i = -20; i <= 16; i += 9) {
-      ctx.fillRect(i, -8, 3, 8);
-    }
-
-    // Hull
-    const hull = ctx.createLinearGradient(0, -22, 0, -6);
-    hull.addColorStop(0, tank.color);
-    hull.addColorStop(1, shadeColor(tank.color, -38));
-    ctx.fillStyle = hull;
-    ctx.beginPath();
-    ctx.moveTo(-20, -8);
-    ctx.lineTo(-15, -20);
-    ctx.lineTo(14, -20);
-    ctx.lineTo(21, -8);
-    ctx.closePath();
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    // Turret + barrel
-    const a = (tank.angle * Math.PI) / 180;
-    const dir = tank.facing;
-    ctx.save();
-    ctx.translate(0, -22);
-    ctx.fillStyle = shadeColor(tank.color, 25);
-    ctx.beginPath();
-    ctx.arc(0, 0, 9, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
-    ctx.stroke();
-    ctx.rotate(dir === 1 ? -a : Math.PI + a);
-    const bg = ctx.createLinearGradient(0, -3, 34, 3);
-    bg.addColorStop(0, '#f3e8d8');
-    bg.addColorStop(1, '#9a8c7e');
-    ctx.fillStyle = bg;
-    ctx.beginPath();
-    ctx.roundRect(0, -3.2, 34, 6.4, 2);
-    ctx.fill();
-    ctx.fillStyle = shadeColor(tank.color, 15);
-    ctx.beginPath();
-    ctx.roundRect(24, -4.4, 8, 8.8, 2);
-    ctx.fill();
-    ctx.restore();
-
-    // Shield bubble
-    if (tank.shield) {
-      const pulse = 0.55 + 0.25 * Math.sin(this.time * 6 + tank.id);
-      const sg = ctx.createRadialGradient(0, -18, 12, 0, -18, 40);
-      sg.addColorStop(0, 'rgba(75,224,192,0.02)');
-      sg.addColorStop(0.7, `rgba(75,224,192,${0.16 * pulse})`);
-      sg.addColorStop(1, `rgba(140,255,235,${0.5 * pulse})`);
-      ctx.fillStyle = sg;
-      ctx.beginPath();
-      ctx.arc(0, -18, 36, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = `rgba(140,255,235,${0.65 * pulse})`;
-      ctx.lineWidth = 1.6;
-      ctx.stroke();
-    }
-    ctx.restore();
-
-    // Health bar + callsign above the tank.
-    const barW = 68;
-    const bx = x - barW / 2;
-    const by = y - 62;
-    ctx.fillStyle = 'rgba(8,8,14,0.78)';
-    ctx.beginPath();
-    ctx.roundRect(bx - 2, by - 2, barW + 4, 11, 5);
-    ctx.fill();
-    const pct = Math.max(0, tank.hp / tank.maxHp);
-    const hpColor = pct > 0.55 ? '#5ee6a8' : pct > 0.28 ? '#ffd166' : '#ff6b6b';
-    ctx.fillStyle = hpColor;
-    ctx.beginPath();
-    ctx.roundRect(bx, by, Math.max(3, barW * pct), 7, 3);
-    ctx.fill();
-    ctx.font = '800 20px Rubik, system-ui, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = 'rgba(8,6,14,0.75)';
-    ctx.strokeText(tank.callsign, x, by - 8);
-    ctx.fillStyle = tank.human ? 'rgba(255,240,210,0.96)' : 'rgba(255,196,186,0.9)';
-    ctx.fillText(tank.callsign, x, by - 8);
-  }
-
-  private drawProjectiles(ctx: CanvasRenderingContext2D, state: GameState): void {
-    const list = [] as NonNullable<GameState['projectile']>[];
+    // projectiles
+    const active = new Set<number>();
+    const list: Projectile[] = [];
     if (state.projectile) list.push(state.projectile);
     for (const p of state.extra) list.push(p);
+    const alpha = opts.alpha ?? 1;
     for (const p of list) {
-      const def = WEAPONS[p.weapon];
-      // trail
-      ctx.save();
-      ctx.lineCap = 'round';
-      for (let i = 1; i < p.trail.length; i++) {
-        const a = p.trail[i - 1]!;
-        const b = p.trail[i]!;
-        const t = i / p.trail.length;
-        ctx.strokeStyle = def.color;
-        ctx.globalAlpha = 0.08 + t * 0.45;
-        ctx.lineWidth = (p.small ? 1.2 : 2.2) * (0.4 + t * 0.8);
-        ctx.beginPath();
-        ctx.moveTo(a.x, a.y);
-        ctx.lineTo(b.x, b.y);
-        ctx.stroke();
+      active.add(p.id);
+      let v = this.projViews.get(p.id);
+      if (!v) {
+        v = new ProjectileView(p.weapon);
+        this.projViews.set(p.id, v);
+        this.scene.add(v.group, v.trail);
       }
-      ctx.restore();
-      const r = p.small ? 3.2 : 5;
-      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, r * 3.4);
-      g.addColorStop(0, '#ffffff');
-      g.addColorStop(0.32, def.color);
-      g.addColorStop(1, 'rgba(255,200,120,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, r * 3.4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = '#fff8ec';
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, r * 0.65, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-
-  private drawParticles(ctx: CanvasRenderingContext2D): void {
-    for (const p of this.particles) {
-      const t = p.life / p.maxLife;
-      const inv = 1 - t;
-      if (p.kind === 'smoke') {
-        ctx.globalAlpha = 0.34 * inv;
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (0.55 + t * 1.5), 0, Math.PI * 2);
-        ctx.fill();
-      } else if (p.kind === 'spark') {
-        ctx.globalAlpha = Math.max(0, inv);
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = p.size;
-        ctx.beginPath();
-        ctx.moveTo(p.x, p.y);
-        ctx.lineTo(p.x - p.vx * 0.025, p.y - p.vy * 0.025);
-        ctx.stroke();
-      } else if (p.kind === 'debris') {
-        ctx.globalAlpha = Math.max(0, inv * 1.1);
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rot);
-        ctx.fillStyle = p.color;
-        ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size);
-        ctx.restore();
-      } else if (p.kind === 'ring') {
-        ctx.globalAlpha = Math.max(0, inv * 0.8);
-        ctx.strokeStyle = p.color;
-        ctx.lineWidth = 2.5 * inv + 0.5;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size + t * p.size * 7.5, 0, Math.PI * 2);
-        ctx.stroke();
-      } else if (p.kind === 'flash') {
-        ctx.globalAlpha = Math.max(0, inv * 0.85);
-        const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size);
-        g.addColorStop(0, p.color);
-        g.addColorStop(1, 'rgba(255,180,80,0)');
-        ctx.fillStyle = g;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (p.kind === 'ember') {
-        ctx.globalAlpha = Math.max(0, inv);
-        ctx.fillStyle = p.color;
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, p.size * (0.6 + inv * 0.7), 0, Math.PI * 2);
-        ctx.fill();
-      } else if (p.kind === 'text') {
-        ctx.globalAlpha = Math.max(0, Math.min(1, inv * 1.6));
-        ctx.font = `800 ${p.size}px Rubik, system-ui, sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.lineWidth = 4;
-        ctx.strokeStyle = 'rgba(10,6,12,0.8)';
-        ctx.strokeText(p.text ?? '', p.x, p.y);
-        ctx.fillStyle = p.color;
-        ctx.fillText(p.text ?? '', p.x, p.y);
+      v.update(p, alpha);
+      if (Math.random() < 0.5) {
+        this.soft.emit({
+          x: p.x, y: p.y, z: 1, vx: (Math.random() - 0.5) * 10, vy: -8, vz: 0,
+          life: 0, max: 0.5, size: 4, r: 0.6, g: 0.55, b: 0.5, grav: -8, drag: 1, grow: 2,
+        });
       }
     }
-    ctx.globalAlpha = 1;
+    for (const [id, v] of this.projViews) {
+      if (!active.has(id)) {
+        this.scene.remove(v.group, v.trail);
+        this.projViews.delete(id);
+      }
+    }
+
+    // aim preview + last shot trace
+    this.updatePreview(state, opts.preview);
+
+    // fires
+    this.drawFires(state);
+
+    this.soft.update(dt, state.wind);
+    this.glow.update(dt, state.wind);
+    this.debris.update(dt, (x) => state.terrain.y(x));
+    this.updateEffects(dt);
+
+    this.shake = Math.max(0, this.shake - dt * 34 - this.shake * dt * 3.5);
+    this.flash = Math.max(0, this.flash - dt * 2.2);
+    (this.flashMesh.material as THREE.MeshBasicMaterial).opacity = reduce ? 0 : Math.min(0.8, this.flash);
+    if (reduce) this.shake = 0;
+
+    this.renderer.render(this.scene, this.camera);
   }
 
-  private drawOverlay(ctx: CanvasRenderingContext2D, _state: GameState): void {
-    // Soft vignette keeps focus on the battlefield.
-    const v = ctx.createRadialGradient(
-      WORLD.w / 2,
-      WORLD.h / 2,
-      WORLD.h * 0.3,
-      WORLD.w / 2,
-      WORLD.h / 2,
-      WORLD.w * 0.68,
-    );
-    v.addColorStop(0, 'rgba(0,0,0,0)');
-    v.addColorStop(1, 'rgba(4,3,10,0.55)');
-    ctx.fillStyle = v;
-    ctx.fillRect(0, 0, WORLD.w, WORLD.h);
-    const sideFade = 100;
-    const lf = ctx.createLinearGradient(0, 0, sideFade, 0);
-    lf.addColorStop(0, 'rgba(7,11,29,0.92)');
-    lf.addColorStop(1, 'rgba(7,11,29,0)');
-    ctx.fillStyle = lf;
-    ctx.fillRect(0, 0, sideFade, WORLD.h);
-    const rf = ctx.createLinearGradient(WORLD.w - sideFade, 0, WORLD.w, 0);
-    rf.addColorStop(0, 'rgba(7,11,29,0)');
-    rf.addColorStop(1, 'rgba(7,11,29,0.92)');
-    ctx.fillStyle = rf;
-    ctx.fillRect(WORLD.w - sideFade, 0, sideFade, WORLD.h);
-    if (this.flash > 0.01) {
-      ctx.fillStyle = `rgba(255,244,220,${Math.min(0.85, this.flash)})`;
-      ctx.fillRect(0, 0, WORLD.w, WORLD.h);
+  private updatePreview(state: GameState, enabled: boolean): void {
+    const t = state.tanks[state.order[state.turnIndex]!]!;
+    const show = enabled && state.phase === 'aim' && t.human && t.weapon !== 'shield' && t.weapon !== 'emp';
+    if (show) {
+      const arc = previewArc(state);
+      const pos = new Float32Array(arc.length * 3);
+      arc.forEach((p, i) => {
+        pos[i * 3] = p.x;
+        pos[i * 3 + 1] = Y(p.y);
+        pos[i * 3 + 2] = 2;
+      });
+      this.previewLine.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      this.previewLine.computeLineDistances();
+      this.previewLine.visible = true;
+    } else {
+      this.previewLine.visible = false;
+    }
+    if (t.lastTrail && t.lastTrail.length > 1 && state.phase === 'aim' && t.human) {
+      const pos = new Float32Array(t.lastTrail.length * 3);
+      t.lastTrail.forEach((p, i) => {
+        pos[i * 3] = p.x;
+        pos[i * 3 + 1] = Y(p.y);
+        pos[i * 3 + 2] = 1;
+      });
+      this.lastTrailLine.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      this.lastTrailLine.visible = true;
+    } else {
+      this.lastTrailLine.visible = false;
     }
   }
 
-  get preview(): Array<{ x: number; y: number }> {
-    return this.previewCache;
+  private drawFires(state: GameState): void {
+    for (const fire of state.fires) {
+      if (Math.random() < 0.5) {
+        this.glow.emit({
+          x: fire.x + (Math.random() - 0.5) * fire.r * 1.6, y: state.terrain.y(fire.x) - 4, z: 2,
+          vx: (Math.random() - 0.5) * 16, vy: -40 - Math.random() * 50, vz: 0,
+          life: 0, max: 0.4 + Math.random() * 0.4, size: 6 + Math.random() * 6,
+          r: 1, g: 0.55 + Math.random() * 0.3, b: 0.15, grav: -30, drag: 0.4, grow: 0.5,
+        });
+      }
+    }
+  }
+
+  private updateEffects(dt: number): void {
+    const keep: Effect[] = [];
+    for (const e of this.effects) {
+      e.life += dt;
+      const t = e.life / e.max;
+      if (t >= 1) {
+        this.scene.remove(e.obj);
+        continue;
+      }
+      if (e.kind === 'fireball') {
+        const s = e.r * (0.3 + t * 1.1);
+        e.obj.scale.setScalar(s);
+        ((e.obj as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - t);
+      } else if (e.kind === 'ring') {
+        e.obj.scale.setScalar(e.r * (0.3 + t * 2.4));
+        ((e.obj as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - t);
+      } else if (e.kind === 'glow') {
+        ((e.obj as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.5 * (1 - t);
+      }
+      keep.push(e);
+    }
+    this.effects = keep;
+  }
+
+  dispose(): void {
+    this.renderer.dispose();
   }
 }
 
-function shadeColor(hex: string, amt: number): string {
-  const n = parseInt(hex.replace('#', ''), 16);
-  const r = Math.max(0, Math.min(255, ((n >> 16) & 255) + amt));
-  const g = Math.max(0, Math.min(255, ((n >> 8) & 255) + amt));
-  const b = Math.max(0, Math.min(255, (n & 255) + amt));
-  return `rgb(${r},${g},${b})`;
+function carvedTopColor(t: GameState['terrain'], orig: Float32Array, top: string, fresh: string): string {
+  let carved = 0;
+  for (let i = 0; i < t.cols; i += 8) if (t.h[i]! > orig[i]! + 3) carved++;
+  return carved > t.cols / 40 ? fresh : top;
 }
-
-export { lerp };

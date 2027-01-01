@@ -178,6 +178,18 @@ function weaponIcon(id: WeaponId): string {
       return wrap(`<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 4v5M12 15v5M4 12h5M15 12h5"/>`);
     case 'shield':
       return wrap(`<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/>`);
+    case 'bouncer':
+      return wrap(`<path d="M4 18c3-8 6-8 8 0M12 18c2-6 4-6 8 0"/><circle cx="6" cy="7" r="2.4" fill="currentColor" stroke="none"/>`);
+    case 'drill':
+      return wrap(`<path d="M8 3h8M12 3v8M9 11l3 10 3-10"/><path d="M5 21h14" opacity="0.5"/>`);
+    case 'dirt':
+      return wrap(`<path d="M3 19c3-7 6-10 9-10s6 3 9 10z" fill="currentColor" stroke="none"/><path d="M12 3v4M9 5l3 2 3-2"/>`);
+    case 'airstrike':
+      return wrap(`<path d="M3 8l18-3-6 6-3 8-2-6z" fill="currentColor" stroke="none"/><path d="M8 19l2-2M13 20l2-2"/>`);
+    case 'emp':
+      return wrap(`<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"/>`);
+    case 'homing':
+      return wrap(`<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>`);
   }
 }
 

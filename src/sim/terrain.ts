@@ -1,3 +1,4 @@
+import type { ArenaId } from './arenas';
 import { makeRng } from './rng';
 
 export const WORLD = {
@@ -10,6 +11,20 @@ export const WORLD = {
   windAccel: 16,
   maxSpeed: 640,
 } as const;
+
+export interface Bridge {
+  x0: number;
+  x1: number;
+  y: number;
+  alive: boolean;
+}
+
+export interface LavaPool {
+  x0: number;
+  x1: number;
+  /** Surface level of the lava; ground below it is molten. */
+  level: number;
+}
 
 /** Smooth 1D value noise with cosine interpolation. */
 function valueNoise(rng: () => number, n: number): Float32Array {
@@ -40,33 +55,101 @@ function valueNoise(rng: () => number, n: number): Float32Array {
 export class Terrain {
   readonly cols: number;
   readonly h: Float32Array;
+  readonly arena: ArenaId;
+  bridges: Bridge[] = [];
+  lava: LavaPool[] = [];
 
-  private constructor(cols: number, h: Float32Array) {
+  private constructor(cols: number, h: Float32Array, arena: ArenaId) {
     this.cols = cols;
     this.h = h;
+    this.arena = arena;
   }
 
-  static generate(seed: number): Terrain {
+  static generate(seed: number, arena: ArenaId = 'desert'): Terrain {
     const cols = Math.floor(WORLD.w / WORLD.step) + 1;
     const rng = makeRng(seed ^ 0x5bd1e995);
     const noise = valueNoise(rng, cols);
-    // A second, lower-frequency sequence gives broad valleys and ridges.
     const broad = valueNoise(rng, cols);
     const h = new Float32Array(cols);
     for (let i = 0; i < cols; i++) {
       const t = i / (cols - 1);
       const ridge = Math.pow(Math.abs(noise[i]!), 0.85) * (noise[i]! >= 0 ? 1 : -1);
-      const base = 0.62 + broad[i]! * 0.16 + ridge * 0.2;
-      // Gentle rim at the very edges keeps tanks on the field.
+      let base = 0.62 + broad[i]! * 0.16 + ridge * 0.2;
+      if (arena === 'snow') base = 0.6 + broad[i]! * 0.12 + ridge * 0.12;
+      if (arena === 'city') base = 0.68 + broad[i]! * 0.08 + ridge * 0.07;
+      if (arena === 'volcano') base = 0.6 + broad[i]! * 0.2 + ridge * 0.22;
       const edge = Math.min(1, Math.min(t, 1 - t) / 0.04);
       const shaped = 0.5 + (base - 0.5) * (0.55 + 0.45 * edge);
       h[i] = Math.max(120, Math.min(WORLD.h * 0.86, shaped * WORLD.h));
     }
-    return new Terrain(cols, h);
+    const terrain = new Terrain(cols, h, arena);
+
+    if (arena === 'canyon') {
+      // Carve two deep gaps and span each with a breakable bridge deck.
+      const gaps = [
+        { c: 0.3 + rng() * 0.08, w: 0.09 },
+        { c: 0.66 + rng() * 0.08, w: 0.1 },
+      ];
+      for (const g of gaps) {
+        const cx = g.c * WORLD.w;
+        const half = (g.w * WORLD.w) / 2;
+        const deckY = terrain.y(cx - half) * 0.5 + terrain.y(cx + half) * 0.5;
+        for (let i = 0; i < cols; i++) {
+          const x = i * WORLD.step;
+          const d = Math.abs(x - cx);
+          if (d < half) {
+            const depth = Math.cos((d / half) * Math.PI * 0.5);
+            h[i] = Math.min(WORLD.h - 8, h[i]! + depth * 210);
+          }
+        }
+        terrain.bridges.push({ x0: cx - half - 14, x1: cx + half + 14, y: deckY, alive: true });
+      }
+    }
+
+    if (arena === 'volcano') {
+      // Lava fills the two lowest basins.
+      const lows: Array<{ x: number; y: number }> = [];
+      for (let i = 20; i < cols - 20; i += 10) {
+        lows.push({ x: i * WORLD.step, y: h[i]! });
+      }
+      lows.sort((a, b) => b.y - a.y);
+      const picked: number[] = [];
+      for (const l of lows) {
+        if (picked.every((p) => Math.abs(p - l.x) > 200)) picked.push(l.x);
+        if (picked.length === 2) break;
+      }
+      for (const cx of picked) {
+        const half = 55 + rng() * 25;
+        const level = terrain.y(cx) - 6;
+        terrain.lava.push({ x0: cx - half, x1: cx + half, level });
+      }
+    }
+    return terrain;
   }
 
-  /** Surface y at world x (linear interpolation between columns). */
+  /** Rebuild from serialized state (save/resume). */
+  static fromData(cols: number, h: ArrayLike<number>, arena: ArenaId, bridges: Bridge[], lava: LavaPool[]): Terrain {
+    const t = new Terrain(cols, Float32Array.from(h), arena);
+    t.bridges = bridges.map((b) => ({ ...b }));
+    t.lava = lava.map((l) => ({ ...l }));
+    return t;
+  }
+
+  /** Effective surface y at world x: ground, or a live bridge deck above it. */
   y(x: number): number {
+    const f = Math.max(0, Math.min(this.cols - 1, x / WORLD.step));
+    const i = Math.floor(f);
+    const j = Math.min(this.cols - 1, i + 1);
+    const t = f - i;
+    let y = this.h[i]! + (this.h[j]! - this.h[i]!) * t;
+    for (const b of this.bridges) {
+      if (b.alive && x >= b.x0 && x <= b.x1 && b.y < y) y = b.y;
+    }
+    return y;
+  }
+
+  /** Raw ground height ignoring bridges (used by rendering strata). */
+  groundY(x: number): number {
     const f = Math.max(0, Math.min(this.cols - 1, x / WORLD.step));
     const i = Math.floor(f);
     const j = Math.min(this.cols - 1, i + 1);
@@ -74,8 +157,8 @@ export class Terrain {
     return this.h[i]! + (this.h[j]! - this.h[i]!) * t;
   }
 
-  /** Remove a circular chunk of terrain (crater). */
-  carve(cx: number, cy: number, r: number): void {
+  /** Remove a circular chunk of terrain. Returns bridges broken by the blast. */
+  carve(cx: number, cy: number, r: number): Bridge[] {
     const from = Math.max(0, Math.floor((cx - r) / WORLD.step));
     const to = Math.min(this.cols - 1, Math.ceil((cx + r) / WORLD.step));
     for (let i = from; i <= to; i++) {
@@ -87,9 +170,19 @@ export class Terrain {
       const target = Math.min(lim, depth);
       if (target > this.h[i]!) this.h[i] = target;
     }
+    const broken: Bridge[] = [];
+    for (const b of this.bridges) {
+      if (!b.alive) continue;
+      const overlap = cx + r > b.x0 && cx - r < b.x1;
+      if (overlap && Math.abs(cy - b.y) < r * 1.25) {
+        b.alive = false;
+        broken.push(b);
+      }
+    }
+    return broken;
   }
 
-  /** Add a mound of earth (used by tests / future weapons). */
+  /** Add a mound of earth (dirt bomb). */
   mound(cx: number, cy: number, r: number): void {
     const from = Math.max(0, Math.floor((cx - r) / WORLD.step));
     const to = Math.min(this.cols - 1, Math.ceil((cx + r) / WORLD.step));
@@ -103,9 +196,17 @@ export class Terrain {
     }
   }
 
-  /** Approximate slope (dy/dx) at world x. */
+  /** Approximate slope (dy/dx) at world x on the effective surface. */
   slope(x: number): number {
     return (this.y(x + 8) - this.y(x - 8)) / 16;
+  }
+
+  /** True when world x stands in a lava pool. */
+  inLava(x: number): boolean {
+    for (const l of this.lava) {
+      if (x >= l.x0 && x <= l.x1 && this.groundY(x) >= l.level - 4) return true;
+    }
+    return false;
   }
 }
 

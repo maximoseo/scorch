@@ -1,40 +1,61 @@
-import { chooseAiShot, type AiTank, type AiWorld } from './ai';
+import { chooseAiShot, planAiDrive, type AiTank, type AiWorld } from './ai';
+import { ARENAS, type ArenaId } from './arenas';
 import { barrelTip, clamp, launchSpeed, DEG } from './ballistics';
-import { gauss, hashSeed, makeRng, randRange, type Rng } from './rng';
-import { Terrain, WORLD, spawnPositions } from './terrain';
-import {
-  WEAPONS,
-  WEAPON_ORDER,
-  isUnlocked,
-  type WeaponId,
-} from './weapons';
+import { gauss, hashSeed, makeRng, rngFromState, randRange, type StatefulRng } from './rng';
+import { CALLSIGNS_EN, TANK_CLASSES, type TankClassId } from './tanks';
+import { Terrain, WORLD, spawnPositions, type Bridge, type LavaPool } from './terrain';
+import { WEAPONS, WEAPON_ORDER, isUnlocked, type WeaponId } from './weapons';
 
 export type Mode = 'duel' | 'rumble' | 'hotseat' | 'campaign';
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'insane';
 export type Phase = 'aim' | 'flying' | 'between' | 'over';
-export type Winner = 'player' | 'enemy' | 'p1' | 'p2' | 'draw';
+export type Winner = 'player' | 'enemy' | 'p1' | 'p2' | 'p3' | 'p4' | 'draw';
+export type WindStrength = 'calm' | 'normal' | 'storm';
+export type Goal = 'destroy' | 'protect' | 'turns' | 'boss';
+export type CrateKind = 'ammo' | 'repair' | 'fuel';
 
 export interface Tank {
   id: number;
   callsign: string;
   human: boolean;
+  team: number;
+  cls: TankClassId;
+  paint: string;
+  marker: number;
   color: string;
   x: number;
   y: number;
+  prevX: number;
+  prevY: number;
   facing: 1 | -1;
   angle: number;
   power: number;
   hp: number;
   maxHp: number;
+  armor: number;
+  maxArmor: number;
   alive: boolean;
   shield: boolean;
+  emp: number;
+  fuel: number;
+  fuelMax: number;
+  driveDir: -1 | 0 | 1;
+  driveVel: number;
+  tilt: number;
+  fallVy: number | null;
+  fallFrom: number;
+  aiDrive: { dir: -1 | 1; left: number } | null;
+  aiDrove: boolean;
+  aiMemory: { dx: number; dy: number } | null;
   weapon: WeaponId;
   ammo: Record<WeaponId, number>;
   shots: number;
   hits: number;
   damage: number;
+  bestShot: number;
   kills: number;
-  ai: { aimErr: number; powerErr: number; smart: boolean };
+  lastTrail: Array<{ x: number; y: number }> | null;
+  ai: { aimErr: number; powerErr: number; smart: boolean; firstShot?: number };
 }
 
 export interface Projectile {
@@ -43,6 +64,8 @@ export interface Projectile {
   weapon: WeaponId;
   x: number;
   y: number;
+  prevX: number;
+  prevY: number;
   vx: number;
   vy: number;
   age: number;
@@ -53,6 +76,7 @@ export interface Projectile {
   rollDir: 1 | -1;
   rollStart: number;
   flatTime: number;
+  bounces: number;
 }
 
 export interface Fire {
@@ -60,6 +84,29 @@ export interface Fire {
   y: number;
   r: number;
   left: number;
+}
+
+export interface Crate {
+  id: number;
+  kind: CrateKind;
+  x: number;
+  y: number;
+  vy: number;
+  landed: boolean;
+}
+
+export interface Barrel {
+  id: number;
+  x: number;
+  y: number;
+  alive: boolean;
+}
+
+export interface Tower {
+  x: number;
+  y: number;
+  hp: number;
+  maxHp: number;
 }
 
 export type GameEvent =
@@ -71,15 +118,33 @@ export type GameEvent =
   | { type: 'burn'; tankId: number; x: number; y: number }
   | { type: 'fall'; tankId: number; x: number; y: number }
   | { type: 'turn'; tankId: number; turn: number }
-  | { type: 'win'; winner: Winner; tankId: number | null };
+  | { type: 'win'; winner: Winner; tankId: number | null }
+  | { type: 'drive'; tankId: number; x: number; y: number; dir: -1 | 0 | 1 }
+  | { type: 'crateDrop'; crateId: number; kind: CrateKind; x: number }
+  | { type: 'crateLand'; crateId: number; x: number; y: number }
+  | { type: 'cratePickup'; tankId: number; kind: CrateKind; x: number; y: number }
+  | { type: 'barrel'; x: number; y: number; radius: number }
+  | { type: 'bridge'; x0: number; x1: number; y: number }
+  | { type: 'wind'; value: number }
+  | { type: 'airstrike'; x: number; dir: 1 | -1 }
+  | { type: 'emp'; tankId: number; targetId: number }
+  | { type: 'lava'; tankId: number; x: number; y: number }
+  | { type: 'bounce'; x: number; y: number }
+  | { type: 'dirt'; x: number; y: number; r: number };
 
 export interface GameState {
   mode: Mode;
   difficulty: Difficulty;
   stage: number;
   seed: number;
-  rng: Rng;
+  rng: StatefulRng;
   terrain: Terrain;
+  arena: ArenaId;
+  windStrength: WindStrength;
+  teams: boolean;
+  goal: Goal;
+  turnLimit: number | null;
+  tower: Tower | null;
   tanks: Tank[];
   order: number[];
   turnIndex: number;
@@ -91,42 +156,59 @@ export interface GameState {
   projectile: Projectile | null;
   extra: Projectile[];
   fires: Fire[];
+  crates: Crate[];
+  barrels: Barrel[];
+  airstrike: { x: number; dir: 1 | -1; t: number } | null;
+  lastImpact: { x: number; y: number; owner: number } | null;
   winner: Winner | null;
   winnerTank: number | null;
   events: GameEvent[];
   nextId: number;
+  acc: number;
 }
 
 export const DIFFICULTIES: Record<
   Difficulty,
-  { aimErr: number; powerErr: number; smart: boolean }
+  { aimErr: number; powerErr: number; smart: boolean; firstShot: number; preview: number }
 > = {
-  easy: { aimErr: 6.5, powerErr: 12, smart: false },
-  normal: { aimErr: 3.5, powerErr: 7, smart: true },
-  hard: { aimErr: 1.8, powerErr: 3.5, smart: true },
-  insane: { aimErr: 0.7, powerErr: 1.5, smart: true },
+  easy: { aimErr: 6.5, powerErr: 12, smart: false, firstShot: 2.1, preview: 0.9 },
+  normal: { aimErr: 3.5, powerErr: 7, smart: true, firstShot: 1.6, preview: 0.6 },
+  hard: { aimErr: 1.8, powerErr: 3.5, smart: true, firstShot: 1.25, preview: 0.4 },
+  insane: { aimErr: 0.7, powerErr: 1.5, smart: true, firstShot: 1, preview: 0.22 },
 };
 
 export interface CampaignStage {
   id: number;
   he: string;
   en: string;
+  region: number;
+  arena: ArenaId;
+  goal: Goal;
   enemies: number;
   difficulty: Difficulty;
   reward: number;
+  turnLimit?: number;
+  boss?: boolean;
 }
 
 export const CAMPAIGN_STAGES: CampaignStage[] = [
-  { id: 1, he: 'הגבול המאובק', en: 'Dustline', enemies: 1, difficulty: 'easy', reward: 260 },
-  { id: 2, he: 'רכס הברזל', en: 'Iron Ridge', enemies: 1, difficulty: 'normal', reward: 360 },
-  { id: 3, he: 'קניון התופת', en: 'Fury Canyon', enemies: 2, difficulty: 'normal', reward: 480 },
-  { id: 4, he: 'הליבה', en: 'The Core', enemies: 1, difficulty: 'hard', reward: 700 },
+  { id: 1, he: 'הגבול המאובק', en: 'Dustline', region: 1, arena: 'desert', goal: 'destroy', enemies: 1, difficulty: 'easy', reward: 260 },
+  { id: 2, he: 'רכס הברזל', en: 'Iron Ridge', region: 1, arena: 'snow', goal: 'destroy', enemies: 1, difficulty: 'normal', reward: 320 },
+  { id: 3, he: 'קניון התופת', en: 'Fury Canyon', region: 1, arena: 'canyon', goal: 'destroy', enemies: 2, difficulty: 'normal', reward: 420 },
+  { id: 4, he: 'הליבה', en: 'The Core', region: 1, arena: 'city', goal: 'boss', enemies: 1, difficulty: 'hard', reward: 700, boss: true },
+  { id: 5, he: 'סופת השלג', en: 'Snowstorm', region: 2, arena: 'snow', goal: 'turns', enemies: 1, difficulty: 'normal', reward: 380, turnLimit: 8 },
+  { id: 6, he: 'המגדל האחרון', en: 'The Last Tower', region: 2, arena: 'city', goal: 'protect', enemies: 2, difficulty: 'normal', reward: 460 },
+  { id: 7, he: 'שדות האש', en: 'Fields of Fire', region: 2, arena: 'volcano', goal: 'destroy', enemies: 2, difficulty: 'hard', reward: 540 },
+  { id: 8, he: 'שומר הגשרים', en: 'Bridge Warden', region: 2, arena: 'canyon', goal: 'boss', enemies: 1, difficulty: 'hard', reward: 820, boss: true },
+  { id: 9, he: 'מצור הקרח', en: 'Ice Siege', region: 3, arena: 'snow', goal: 'turns', enemies: 2, difficulty: 'hard', reward: 560, turnLimit: 10 },
+  { id: 10, he: 'לבה ולילה', en: 'Lava and Night', region: 3, arena: 'volcano', goal: 'protect', enemies: 2, difficulty: 'insane', reward: 640 },
+  { id: 11, he: 'עיר הרפאים', en: 'Ghost City', region: 3, arena: 'city', goal: 'destroy', enemies: 3, difficulty: 'insane', reward: 720 },
+  { id: 12, he: 'הכבשן', en: 'The Furnace', region: 3, arena: 'volcano', goal: 'boss', enemies: 1, difficulty: 'insane', reward: 1100, boss: true },
 ];
 
-const CALLSIGNS = ['ALFA', 'RUST', 'VEX', 'MOTH', 'ONYX'];
 const ENEMY_COLORS = ['#ff6b6b', '#ffa94d', '#c77dff', '#ff8fa3'];
-const PLAYER_COLOR = '#4be0c0';
-const P2_COLOR = '#ffd166';
+const PLAYER_COLOR = '#3fd6b6';
+const P2_COLOR = '#ffb454';
 
 export interface BattleOptions {
   mode: Mode;
@@ -136,6 +218,12 @@ export interface BattleOptions {
   enemyCount?: number;
   playerAmmo?: Partial<Record<WeaponId, number>>;
   playerHp?: number;
+  arena?: ArenaId;
+  windStrength?: WindStrength;
+  teams?: boolean;
+  playerClass?: TankClassId;
+  playerPaint?: string;
+  hotseatPlayers?: number;
 }
 
 export function buildAmmo(
@@ -157,15 +245,21 @@ export function buildAmmo(
   return ammo;
 }
 
-function randomWind(rng: Rng): number {
-  const mag = 0.6 + rng() * 9.4;
+function randomWind(rng: () => number, strength: WindStrength, arena: ArenaId): number {
+  const mul = ARENAS[arena].windMul;
+  let mag: number;
+  if (strength === 'calm') mag = rng() * 3;
+  else if (strength === 'storm') mag = 4 + rng() * 8;
+  else mag = 0.6 + rng() * 9.4;
   const sign = rng() < 0.5 ? -1 : 1;
-  return Math.round(sign * mag * 2) / 2;
+  return Math.round(sign * mag * mul * 2) / 2;
 }
 
 export function currentTank(state: GameState): Tank {
   return state.tanks[state.order[state.turnIndex]!]!;
 }
+
+const ENEMY_CLASSES: TankClassId[] = ['standard', 'scout', 'heavy', 'artillery'];
 
 export function createBattle(opts: BattleOptions): GameState {
   const seed = opts.seed ?? (Date.now() >>> 0);
@@ -175,17 +269,27 @@ export function createBattle(opts: BattleOptions): GameState {
 
   let difficulty: Difficulty = opts.difficulty ?? 'normal';
   let enemyCount = opts.enemyCount ?? 1;
+  let arena: ArenaId = opts.arena ?? 'desert';
+  let goal: Goal = 'destroy';
+  let turnLimit: number | null = null;
+  let boss = false;
   if (mode === 'campaign') {
     const st = CAMPAIGN_STAGES[Math.min(CAMPAIGN_STAGES.length, Math.max(1, stage)) - 1]!;
     difficulty = st.difficulty;
     enemyCount = st.enemies;
+    arena = st.arena;
+    goal = st.goal;
+    turnLimit = st.turnLimit ?? null;
+    boss = !!st.boss;
   }
   if (mode === 'duel') enemyCount = 1;
   if (mode === 'rumble') enemyCount = opts.enemyCount ?? 3;
-  if (mode === 'hotseat') enemyCount = 1;
+  const hotseatPlayers = mode === 'hotseat' ? clamp(opts.hotseatPlayers ?? 2, 2, 4) : 0;
+  const windStrength = opts.windStrength ?? 'normal';
+  const teams = !!opts.teams && mode === 'rumble' && enemyCount >= 2;
 
-  const terrain = Terrain.generate(seed);
-  const total = mode === 'hotseat' ? 2 : 1 + enemyCount;
+  const terrain = Terrain.generate(seed, arena);
+  const total = mode === 'hotseat' ? hotseatPlayers : 1 + enemyCount + (teams || (mode === 'campaign' && boss) ? 1 : 0);
   const slots = spawnPositions(total, terrain, rng).sort((a, b) => a - b);
 
   const tanks: Tank[] = [];
@@ -195,55 +299,100 @@ export function createBattle(opts: BattleOptions): GameState {
     id: number,
     x: number,
     human: boolean,
-    color: string,
+    team: number,
+    cls: TankClassId,
+    paint: string,
+    marker: number,
     callsign: string,
     ammo: Record<WeaponId, number>,
-  ): Tank => ({
-    id,
-    callsign,
-    human,
-    color,
-    x,
-    y: terrain.y(x),
-    facing: x < WORLD.w / 2 ? 1 : -1,
-    angle: 45,
-    power: 60,
-    hp: 100,
-    maxHp: 100,
-    alive: true,
-    shield: false,
-    weapon: 'baby',
-    ammo,
-    shots: 0,
-    hits: 0,
-    damage: 0,
-    kills: 0,
-    ai: { aimErr: diff.aimErr, powerErr: diff.powerErr, smart: diff.smart },
-  });
+  ): Tank => {
+    const cd = TANK_CLASSES[cls];
+    return {
+      id,
+      callsign,
+      human,
+      team,
+      cls,
+      paint,
+      marker,
+      color: paint,
+      x,
+      y: terrain.y(x),
+      prevX: x,
+      prevY: terrain.y(x),
+      facing: x < WORLD.w / 2 ? 1 : -1,
+      angle: 45,
+      power: 60,
+      hp: cd.maxHp,
+      maxHp: cd.maxHp,
+      armor: 0,
+      maxArmor: 0,
+      alive: true,
+      shield: false,
+      emp: 0,
+      fuel: cd.fuel,
+      fuelMax: cd.fuel,
+      driveDir: 0,
+      driveVel: 0,
+      tilt: 0,
+      fallVy: null,
+      fallFrom: 0,
+      aiDrive: null,
+      aiDrove: false,
+      aiMemory: null,
+      weapon: 'baby',
+      ammo,
+      shots: 0,
+      hits: 0,
+      damage: 0,
+      bestShot: 0,
+      kills: 0,
+      lastTrail: null,
+      ai: { aimErr: diff.aimErr, powerErr: diff.powerErr, smart: diff.smart, firstShot: diff.firstShot },
+    };
+  };
 
   if (mode === 'hotseat') {
-    tanks.push(makeTank(0, slots[0]!, true, PLAYER_COLOR, 'P1', buildAmmo(3)));
-    tanks.push(makeTank(1, slots[1]!, true, P2_COLOR, 'P2', buildAmmo(3)));
-    tanks[0]!.facing = 1;
-    tanks[1]!.facing = -1;
+    const paints = [PLAYER_COLOR, P2_COLOR, '#5aa8ff', '#b8e05a'];
+    for (let i = 0; i < hotseatPlayers; i++) {
+      tanks.push(makeTank(i, slots[i]!, true, i, 'standard', paints[i]!, i, `P${i + 1}`, buildAmmo(3)));
+    }
   } else {
-    // Player takes the second slot in rumbles so there is action on both sides.
     const playerSlot = mode === 'rumble' && slots.length > 2 ? 1 : 0;
     const playerX = slots[playerSlot]!;
+    const playerCls = opts.playerClass ?? 'standard';
+    const playerPaint = opts.playerPaint ?? PLAYER_COLOR;
     let enemyI = 0;
     for (let s = 0; s < slots.length; s++) {
       if (s === playerSlot) continue;
-      tanks.push(
-        makeTank(
+      const isAlly = (teams || (mode === 'campaign' && boss)) && enemyI === enemyCount;
+      if (isAlly) {
+        tanks.push(
+          makeTank(tanks.length + 1, slots[s]!, false, 0, 'standard', '#5aa8ff', 1, 'ALLY', buildAmmo(stage)),
+        );
+      } else {
+        const cls = boss && enemyI === 0 ? 'heavy' : ENEMY_CLASSES[enemyI % ENEMY_CLASSES.length]!;
+        const t = makeTank(
           tanks.length + 1,
           slots[s]!,
           false,
+          1,
+          cls,
           ENEMY_COLORS[enemyI % ENEMY_COLORS.length]!,
-          CALLSIGNS[(enemyI + 1) % CALLSIGNS.length]!,
+          (enemyI % 4) + 1,
+          CALLSIGNS_EN[(enemyI + 1) % CALLSIGNS_EN.length]!,
           buildAmmo(stage),
-        ),
-      );
-      enemyI++;
+        );
+        if (boss && enemyI === 0) {
+          t.maxHp = stage >= 12 ? 240 : 210;
+          t.hp = t.maxHp;
+          t.maxArmor = stage >= 12 ? 90 : 60;
+          t.armor = t.maxArmor;
+          t.shield = true;
+        }
+        tanks.push(t);
+        enemyI++;
+      }
     }
     const playerAmmo = {} as Record<WeaponId, number>;
     if (mode === 'campaign') {
@@ -261,25 +410,43 @@ export function createBattle(opts: BattleOptions): GameState {
         }
       }
     }
-    const player = makeTank(0, playerX, true, PLAYER_COLOR, CALLSIGNS[0]!, playerAmmo);
-    if (opts.playerHp) player.hp = Math.min(100, opts.playerHp);
+    if (playerCls === 'engineer') playerAmmo.shield = Math.max(playerAmmo.shield ?? 0, 2);
+    const player = makeTank(0, playerX, true, 0, playerCls, playerPaint, 0, CALLSIGNS_EN[0]!, playerAmmo);
+    if (opts.playerHp) player.hp = Math.min(player.maxHp, opts.playerHp);
     tanks.unshift(player);
   }
 
   // Face opponents.
   for (const t of tanks) {
-    const foes = tanks.filter((o) => o.human !== t.human && o.id !== t.id);
     if (mode === 'hotseat') continue;
-    const target = foes.sort(
-      (a, b) => Math.abs(a.x - t.x) - Math.abs(b.x - t.x),
-    )[0];
+    const foes = tanks.filter((o) => o.team !== t.team && o.id !== t.id);
+    const target = foes.sort((a, b) => Math.abs(a.x - t.x) - Math.abs(b.x - t.x))[0];
     if (target) t.facing = target.x >= t.x ? 1 : -1;
   }
 
   const order = tanks.map((_, i) => i);
-  if (mode === 'campaign' || mode === 'duel' || mode === 'rumble') {
-    // The player always opens; the rest keep their left-to-right order.
+  if (mode !== 'hotseat') {
     order.sort((a, b) => (tanks[a]!.human === tanks[b]!.human ? a - b : tanks[a]!.human ? -1 : 1));
+  }
+
+  // Explosive barrels scattered away from the starting positions.
+  const barrels: Barrel[] = [];
+  const barrelCount = arena === 'city' || arena === 'canyon' || arena === 'volcano' ? 2 : 1;
+  for (let i = 0; i < barrelCount; i++) {
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const x = 90 + rng() * (WORLD.w - 180);
+      if (tanks.some((t) => Math.abs(t.x - x) < 120)) continue;
+      if (barrels.some((b) => Math.abs(b.x - x) < 140)) continue;
+      barrels.push({ id: i, x, y: terrain.y(x), alive: true });
+      break;
+    }
+  }
+
+  let tower: Tower | null = null;
+  if (goal === 'protect') {
+    const px = tanks[0]!.x;
+    const tx = clamp(px + (px < WORLD.w / 2 ? 90 : -90), 60, WORLD.w - 60);
+    tower = { x: tx, y: terrain.y(tx), hp: 120, maxHp: 120 };
   }
 
   const state: GameState = {
@@ -289,21 +456,32 @@ export function createBattle(opts: BattleOptions): GameState {
     seed,
     rng,
     terrain,
+    arena,
+    windStrength,
+    teams,
+    goal,
+    turnLimit,
+    tower,
     tanks,
     order,
     turnIndex: 0,
     turn: 0,
-    wind: randomWind(rng),
+    wind: randomWind(rng, windStrength, arena),
     phase: 'between',
     betweenLeft: 0,
     aiDelay: 0,
     projectile: null,
     extra: [],
     fires: [],
+    crates: [],
+    barrels,
+    airstrike: null,
+    lastImpact: null,
     winner: null,
     winnerTank: null,
     events: [],
     nextId: 1,
+    acc: 0,
   };
   beginTurn(state, true);
   return state;
@@ -317,9 +495,21 @@ function beginTurn(state: GameState, first = false): void {
   if (!first) state.turn++;
   else state.turn = 1;
   const t = currentTank(state);
-  // Shield only lasts until the owner's next turn.
   t.shield = false;
-  if (!first) state.wind = randomWind(state.rng);
+  t.aiDrove = false;
+  t.driveDir = 0;
+  t.driveVel = 0;
+  t.aiDrive = null;
+  if (t.emp > 0) {
+    t.emp--;
+    t.fuel = 0;
+  } else {
+    t.fuel = t.fuelMax;
+  }
+  if (!first) {
+    state.wind = randomWind(state.rng, state.windStrength, state.arena);
+    emit(state, { type: 'wind', value: state.wind });
+  }
 
   // Napalm fires burn everyone standing in them at turn start.
   if (state.fires.length > 0) {
@@ -337,9 +527,37 @@ function beginTurn(state: GameState, first = false): void {
     if (checkVictory(state)) return;
   }
 
+  // Lava burns tanks parked in it.
+  for (const tank of state.tanks) {
+    if (tank.alive && state.terrain.inLava(tank.x)) {
+      emit(state, { type: 'lava', tankId: tank.id, x: tank.x, y: tank.y });
+      applyDamage(state, tank, 8, -1, tank.x, tank.y);
+    }
+  }
+  if (checkVictory(state)) return;
+
+  // Supply crates parachute in every third turn.
+  if (state.turn >= 2 && state.turn % 3 === 0 && state.crates.length < 2) {
+    const roll = state.rng();
+    const kind: CrateKind = roll < 0.4 ? 'ammo' : roll < 0.75 ? 'repair' : 'fuel';
+    const x = 80 + state.rng() * (WORLD.w - 160);
+    const crate: Crate = { id: state.nextId++, kind, x, y: 40, vy: 55, landed: false };
+    state.crates.push(crate);
+    emit(state, { type: 'crateDrop', crateId: crate.id, kind, x });
+  }
+
+  // Win-in-N-turns goal: running out of turns is a loss.
+  if (state.goal === 'turns' && state.turnLimit !== null && state.turn > state.turnLimit) {
+    state.winner = 'enemy';
+    state.winnerTank = null;
+    state.phase = 'over';
+    emit(state, { type: 'win', winner: 'enemy', tankId: null });
+    return;
+  }
+
   const cur = currentTank(state);
   state.phase = 'aim';
-  state.aiDelay = 0.85 + state.rng() * 0.55;
+  state.aiDelay = 0.8 + state.rng() * 0.5;
   emit(state, { type: 'turn', tankId: cur.id, turn: state.turn });
 }
 
@@ -357,6 +575,27 @@ function nextTurn(state: GameState): void {
   checkVictory(state);
 }
 
+/** Predict where a standard shell at the tank's current aim would land. */
+export function predictImpactX(state: GameState, t: Tank): number {
+  const a = clamp(t.angle, 0, 89) * DEG;
+  const sp = launchSpeed(t.power, 'baby');
+  const tip = barrelTip(t, t.angle);
+  let x = tip.x;
+  let y = tip.y;
+  let vx = t.facing * Math.cos(a) * sp;
+  let vy = -Math.sin(a) * sp;
+  const h = 1 / 90;
+  for (let i = 0; i < 900; i++) {
+    vy += WORLD.gravity * h;
+    vx += state.wind * WORLD.windAccel * h;
+    x += vx * h;
+    y += vy * h;
+    if (x < -80 || x > WORLD.w + 80 || y > WORLD.h + 200) return clamp(x, 40, WORLD.w - 40);
+    if (y >= state.terrain.y(x)) return x;
+  }
+  return clamp(x, 40, WORLD.w - 40);
+}
+
 export function fireWeapon(
   state: GameState,
   opts: { angle?: number; power?: number; weapon?: WeaponId; facing?: 1 | -1 } = {},
@@ -369,8 +608,13 @@ export function fireWeapon(
   const weapon = opts.weapon ?? t.weapon;
   if (weapon !== 'baby' && weapon !== 'shield' && (t.ammo[weapon] ?? 0) <= 0) return false;
   if (weapon === 'shield' && (t.ammo.shield ?? 0) <= 0) return false;
+  if (weapon === 'emp' && (t.ammo.emp ?? 0) <= 0) return false;
 
   t.weapon = weapon;
+  t.driveDir = 0;
+  t.driveVel = 0;
+  t.aiDrive = null;
+
   if (weapon === 'shield') {
     if (t.ammo.shield !== Infinity) t.ammo.shield -= 1;
     t.shield = true;
@@ -378,6 +622,32 @@ export function fireWeapon(
     emit(state, { type: 'shield', tankId: t.id });
     state.phase = 'between';
     state.betweenLeft = 0.55;
+    return true;
+  }
+
+  if (weapon === 'emp') {
+    if (t.ammo.emp !== Infinity) t.ammo.emp -= 1;
+    t.shots++;
+    const foes = state.tanks.filter((o) => o.alive && o.team !== t.team);
+    foes.sort((a, b) => Math.abs(a.x - t.x) - Math.abs(b.x - t.x));
+    const target = foes[0];
+    if (target) {
+      target.emp = 1;
+      target.shield = false;
+      emit(state, { type: 'emp', tankId: t.id, targetId: target.id });
+    }
+    state.phase = 'between';
+    state.betweenLeft = 0.55;
+    return true;
+  }
+
+  if (weapon === 'airstrike') {
+    if (t.ammo.airstrike !== Infinity) t.ammo.airstrike -= 1;
+    t.shots++;
+    const x = predictImpactX(state, t);
+    state.airstrike = { x, dir: t.facing, t: 0.7 };
+    emit(state, { type: 'airstrike', x, dir: t.facing });
+    state.phase = 'flying';
     return true;
   }
 
@@ -392,6 +662,8 @@ export function fireWeapon(
     weapon,
     x: tip.x,
     y: tip.y,
+    prevX: tip.x,
+    prevY: tip.y,
     vx: t.facing * Math.cos(a) * sp,
     vy: -Math.sin(a) * sp,
     age: 0,
@@ -402,6 +674,7 @@ export function fireWeapon(
     rollDir: t.facing,
     rollStart: 0,
     flatTime: 0,
+    bounces: 0,
   };
   state.projectile = projectile;
   state.phase = 'flying';
@@ -425,6 +698,8 @@ function spawnProjectile(
     weapon,
     x,
     y,
+    prevX: x,
+    prevY: y,
     vx,
     vy,
     age: 0,
@@ -435,6 +710,7 @@ function spawnProjectile(
     rollDir: vx >= 0 ? 1 : -1,
     rollStart: 0,
     flatTime: 0,
+    bounces: 0,
     ...extraOpts,
   };
 }
@@ -447,10 +723,15 @@ function applyDamage(
   x: number,
   y: number,
   ignoreShield = false,
-): void {
-  if (!tank.alive || amount <= 0) return;
+): number {
+  if (!tank.alive || amount <= 0) return 0;
   let dmg = amount;
   if (tank.shield && !ignoreShield) dmg = Math.max(1, Math.round(dmg * 0.5));
+  if (tank.armor > 0 && !ignoreShield) {
+    const absorbed = Math.min(tank.armor, dmg);
+    tank.armor -= absorbed;
+    dmg -= absorbed;
+  }
   tank.hp = Math.max(0, tank.hp - dmg);
   const killed = tank.hp <= 0;
   emit(state, { type: 'damage', tankId: tank.id, amount: dmg, x, y, killed });
@@ -462,6 +743,14 @@ function applyDamage(
     }
   }
   if (killed) tank.alive = false;
+  return dmg;
+}
+
+function explodeBarrel(state: GameState, barrel: Barrel, ownerId: number): void {
+  if (!barrel.alive) return;
+  barrel.alive = false;
+  emit(state, { type: 'barrel', x: barrel.x, y: barrel.y, radius: 56 });
+  explode(state, 'missile', barrel.x, barrel.y - 6, ownerId, { radiusMul: 56 / 46, dmgMul: 40 / 42 });
 }
 
 function explode(
@@ -474,13 +763,21 @@ function explode(
 ): void {
   const def = WEAPONS[weaponId];
   const radius = def.radius * (opts.radiusMul ?? 1);
-  const damage = def.damage * (opts.dmgMul ?? 1);
+  const owner = ownerId >= 0 ? state.tanks[ownerId] : undefined;
+  const damage = def.damage * (opts.dmgMul ?? 1) * (owner ? TANK_CLASSES[owner.cls].damageMul : 1);
   const small = !!opts.small;
   emit(state, { type: 'explode', x, y, radius, weapon: weaponId, small });
+  state.lastImpact = { x, y, owner: ownerId };
 
-  // Carve terrain (a deep enough blast reaches the surface it hit).
-  const cy = Math.min(WORLD.h - 8, Math.max(y, state.terrain.y(x) - radius * 0.35));
-  state.terrain.carve(x, cy, radius * 0.88);
+  if (def.kind === 'dirt') {
+    // Dirt bomb adds ground instead of removing it.
+    state.terrain.mound(x, Math.min(y, state.terrain.y(x)) - 6, radius);
+    emit(state, { type: 'dirt', x, y: state.terrain.y(x), r: radius });
+  } else {
+    const cy = Math.min(WORLD.h - 8, Math.max(y, state.terrain.y(x) - radius * 0.35));
+    const broken = state.terrain.carve(x, cy, radius * 0.88);
+    for (const b of broken) emit(state, { type: 'bridge', x0: b.x0, x1: b.x1, y: b.y });
+  }
 
   if (def.kind === 'napalm' && !small) {
     for (const off of [-88, -44, 0, 44, 88]) {
@@ -494,21 +791,23 @@ function explode(
       const ang = randRange(state.rng, -Math.PI * 0.85, -Math.PI * 0.15);
       const sp = randRange(state.rng, 190, 330);
       state.extra.push(
-        spawnProjectile(
-          state,
-          ownerId,
-          'funky',
-          x,
-          y - 6,
-          Math.cos(ang) * sp,
-          Math.sin(ang) * sp,
-          { small: true },
-        ),
+        spawnProjectile(state, ownerId, 'funky', x, y - 6, Math.cos(ang) * sp, Math.sin(ang) * sp, { small: true }),
       );
     }
     emit(state, { type: 'split', x, y, count: 6 });
   }
 
+  if (def.kind === 'drill' && !small) {
+    for (let i = 0; i < 3; i++) {
+      const off = (i - 1) * 26;
+      state.extra.push(
+        spawnProjectile(state, ownerId, 'digger', x + off, y - 4, off * 2.2, 130, { small: true }),
+      );
+    }
+    emit(state, { type: 'split', x, y, count: 3 });
+  }
+
+  let shotDamage = 0;
   for (const t of state.tanks) {
     if (!t.alive) continue;
     const tx = t.x;
@@ -519,11 +818,27 @@ function explode(
     if (small) dmg = Math.max(dmg, 8);
     if (dmg < 1) continue;
     if (ownerId >= 0 && ownerId === t.id) dmg *= 0.6;
-    applyDamage(state, t, Math.round(dmg), ownerId, x, y);
+    const dealt = applyDamage(state, t, Math.round(dmg), ownerId, x, y);
+    if (ownerId >= 0 && ownerId !== t.id) shotDamage += dealt;
     if (attackerHit(ownerId, t)) {
-      const owner = state.tanks[ownerId];
-      if (owner) owner.hits++;
+      const o = state.tanks[ownerId];
+      if (o) o.hits++;
     }
+  }
+  if (owner && shotDamage > owner.bestShot) owner.bestShot = shotDamage;
+
+  // The tower takes blast damage too.
+  if (state.tower && state.tower.hp > 0) {
+    const d = Math.hypot(state.tower.x - x, state.tower.y - 20 - y);
+    if (d < radius * 1.5) {
+      state.tower.hp = Math.max(0, state.tower.hp - Math.round(damage * 0.6 * (1 - d / (radius * 1.5))));
+      if (state.tower.hp <= 0) checkVictory(state);
+    }
+  }
+
+  // Chain-react barrels caught in the blast.
+  for (const b of state.barrels) {
+    if (b.alive && Math.hypot(b.x - x, b.y - y) < radius * 1.15) explodeBarrel(state, b, ownerId);
   }
 
   // Settle tanks onto the reshaped ground.
@@ -548,25 +863,35 @@ function attackerHit(ownerId: number, target: Tank): boolean {
   return owner !== target.id && target.hp < target.maxHp;
 }
 
+function rememberTrail(state: GameState, p: Projectile): void {
+  const owner = state.tanks[p.owner];
+  if (owner) owner.lastTrail = p.trail.slice(-140);
+}
+
 function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
   const def = WEAPONS[p.weapon];
+  p.prevX = p.x;
+  p.prevY = p.y;
   p.age += h;
 
   if (p.rolling) {
     const nx = p.x + p.rollDir * 230 * h;
     if (nx < 8 || nx > WORLD.w - 8 || p.age - p.rollStart > 6) {
+      rememberTrail(state, p);
       explode(state, p.weapon, p.x, p.y, p.owner);
       return false;
     }
     const ny = state.terrain.y(nx);
     const rise = p.y - ny;
     if (rise > 1.6) {
+      rememberTrail(state, p);
       explode(state, p.weapon, p.x, p.y, p.owner);
       return false;
     }
     if (Math.abs(rise) < 0.35) p.flatTime += h;
     else p.flatTime = 0;
     if (p.flatTime > 0.3) {
+      rememberTrail(state, p);
       explode(state, p.weapon, nx, ny, p.owner);
       return false;
     }
@@ -580,11 +905,32 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
       if (!t.alive) continue;
       if (t.id === p.owner && p.age - p.rollStart < 0.3) continue;
       if (Math.hypot(t.x - p.x, t.y - 12 - p.y) < 22) {
+        rememberTrail(state, p);
         explode(state, p.weapon, p.x, p.y, p.owner);
         return false;
       }
     }
     return true;
+  }
+
+  // Homing shells steer toward the nearest enemy for their first seconds.
+  if (def.kind === 'homing' && p.age < 4.5) {
+    const owner = state.tanks[p.owner];
+    const foes = state.tanks.filter((t) => t.alive && owner && t.team !== owner.team);
+    foes.sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y));
+    const target = foes[0];
+    if (target) {
+      const speed = Math.hypot(p.vx, p.vy);
+      const cur = Math.atan2(p.vy, p.vx);
+      const want = Math.atan2(target.y - 14 - p.y, target.x - p.x);
+      let diff = want - cur;
+      while (diff > Math.PI) diff -= Math.PI * 2;
+      while (diff < -Math.PI) diff += Math.PI * 2;
+      const turn = clamp(diff, -2.1 * h, 2.1 * h);
+      const na = cur + turn;
+      p.vx = Math.cos(na) * speed;
+      p.vy = Math.sin(na) * speed;
+    }
   }
 
   p.vy += WORLD.gravity * h;
@@ -596,8 +942,10 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
     if (p.trail.length > 140) p.trail.shift();
   }
 
-  // Out of bounds — the shot is lost.
-  if (p.x < -80 || p.x > WORLD.w + 80 || p.y > WORLD.h + 260) return false;
+  if (p.x < -80 || p.x > WORLD.w + 80 || p.y > WORLD.h + 260) {
+    rememberTrail(state, p);
+    return false;
+  }
 
   // MIRV splits at the top of its arc.
   if (def.kind === 'mirv' && !p.split && p.vy > 10 && p.age > 0.25) {
@@ -605,19 +953,13 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
     for (let i = 0; i < n; i++) {
       const spread = (i - (n - 1) / 2) * 46;
       state.extra.push(
-        spawnProjectile(
-          state,
-          p.owner,
-          'mirv',
-          p.x,
-          p.y,
-          p.vx + spread,
-          p.vy * 0.72 - Math.abs(spread) * 0.08,
-          { split: true },
-        ),
+        spawnProjectile(state, p.owner, 'mirv', p.x, p.y, p.vx + spread, p.vy * 0.72 - Math.abs(spread) * 0.08, {
+          split: true,
+        }),
       );
     }
     emit(state, { type: 'split', x: p.x, y: p.y, count: n });
+    rememberTrail(state, p);
     return false;
   }
 
@@ -626,8 +968,19 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
     for (const t of state.tanks) {
       if (!t.alive) continue;
       if (t.id === p.owner && p.age < 0.4) continue;
-      if (Math.hypot(t.x - p.x, t.y - 14 - p.y) < 19) {
+      const hitR = 19 * TANK_CLASSES[t.cls].size;
+      if (Math.hypot(t.x - p.x, t.y - 14 - p.y) < hitR) {
+        rememberTrail(state, p);
         explode(state, p.weapon, p.x, p.y, p.owner);
+        return false;
+      }
+    }
+    // Direct barrel hit.
+    for (const b of state.barrels) {
+      if (b.alive && Math.hypot(b.x - p.x, b.y - 8 - p.y) < 16) {
+        rememberTrail(state, p);
+        explodeBarrel(state, b, p.owner);
+        explode(state, p.weapon, p.x, p.y, p.owner, { small: true });
         return false;
       }
     }
@@ -643,13 +996,23 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
       p.y = ty;
       return true;
     }
+    if (def.kind === 'bouncer' && p.bounces < 3) {
+      p.bounces++;
+      p.y = ty - 2;
+      p.vy = -Math.abs(p.vy) * 0.55;
+      p.vx *= 0.8;
+      emit(state, { type: 'bounce', x: p.x, y: ty });
+      return true;
+    }
     if (def.kind === 'digger') {
       for (let i = 0; i < 6; i++) {
         state.terrain.carve(p.x, p.y + i * 14, 12);
       }
+      rememberTrail(state, p);
       explode(state, 'digger', p.x, p.y + 78, p.owner, { small: true });
       return false;
     }
+    rememberTrail(state, p);
     explode(state, p.weapon, p.x, Math.max(p.y, ty), p.owner, { small: p.small });
     return false;
   }
@@ -658,81 +1021,241 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
 
 export function checkVictory(state: GameState): boolean {
   if (state.winner) return true;
-  const alive = state.tanks.filter((t) => t.alive);
-  if (state.mode === 'hotseat') {
-    if (alive.length <= 1) {
-      const w = alive[0];
-      state.winner = w ? (w.id === 0 ? 'p1' : 'p2') : 'draw';
-      state.winnerTank = w ? w.id : null;
-      state.phase = 'over';
-      emit(state, { type: 'win', winner: state.winner, tankId: state.winnerTank });
-      return true;
-    }
-    return false;
+  if (state.tower && state.tower.hp <= 0) {
+    state.winner = 'enemy';
+    state.winnerTank = null;
+    state.phase = 'over';
+    emit(state, { type: 'win', winner: 'enemy', tankId: null });
+    return true;
   }
-  const humansAlive = alive.some((t) => t.human);
-  const enemiesAlive = alive.some((t) => !t.human);
-  if (!enemiesAlive && humansAlive) {
-    const w = alive.find((t) => t.human)!;
+  const alive = state.tanks.filter((t) => t.alive);
+  const teamsAlive = new Set(alive.map((t) => t.team));
+  if (teamsAlive.size > 1) return false;
+  const w = alive[0] ?? null;
+  if (!w) {
+    state.winner = 'draw';
+    state.winnerTank = null;
+  } else if (state.mode === 'hotseat') {
+    state.winner = (['p1', 'p2', 'p3', 'p4'] as Winner[])[w.id] ?? 'draw';
+    state.winnerTank = w.id;
+  } else if (w.human || w.team === 0) {
     state.winner = 'player';
     state.winnerTank = w.id;
-    state.phase = 'over';
-    emit(state, { type: 'win', winner: 'player', tankId: w.id });
-    return true;
-  }
-  if (!humansAlive) {
+  } else {
     state.winner = 'enemy';
-    state.winnerTank = alive[0]?.id ?? null;
-    state.phase = 'over';
-    emit(state, { type: 'win', winner: 'enemy', tankId: state.winnerTank });
-    return true;
+    state.winnerTank = w.id;
   }
-  return false;
+  state.phase = 'over';
+  emit(state, { type: 'win', winner: state.winner, tankId: state.winnerTank });
+  return true;
 }
 
-function aiTurn(state: GameState): void {
-  const tank = currentTank(state);
-  const world: AiWorld = {
+/* ------------------------------------------------------------------ driving */
+
+function stepDrive(state: GameState, t: Tank, h: number): void {
+  const cls = TANK_CLASSES[t.cls];
+  const slippery = ARENAS[state.arena].slippery;
+  let dir: -1 | 0 | 1 = t.driveDir;
+  if (t.aiDrive) dir = t.aiDrive.dir;
+
+  if (t.fallVy !== null) {
+    t.fallVy += WORLD.gravity * h;
+    t.y += t.fallVy * h;
+    const gy = state.terrain.y(t.x);
+    if (t.y >= gy) {
+      const fall = gy - t.fallFrom;
+      t.y = gy;
+      t.fallVy = null;
+      t.driveVel = 0;
+      if (fall > 140) {
+        emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
+        applyDamage(state, t, 999, -1, t.x, t.y, true);
+      } else if (fall > 50) {
+        emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
+        applyDamage(state, t, Math.round((fall - 50) * 0.55), -1, t.x, t.y);
+      }
+    }
+    return;
+  }
+
+  const slope = state.terrain.slope(t.x);
+  const uphill = Math.max(0, -slope * dir);
+  const downhill = Math.max(0, slope * dir);
+  let targetVel = 0;
+  if (dir !== 0 && t.fuel > 0 && uphill <= 1.05) {
+    targetVel = dir * cls.speed * (1 + 0.4 * downhill) / (1 + 1.5 * uphill);
+  }
+  if (slippery) {
+    const accel = targetVel !== 0 ? 300 : 110;
+    const dv = targetVel - t.driveVel;
+    t.driveVel += clamp(dv, -accel * h, accel * h);
+    if (Math.abs(t.driveVel) < 2 && targetVel === 0) t.driveVel = 0;
+  } else {
+    t.driveVel = targetVel;
+  }
+
+  if (t.driveVel !== 0) {
+    const nx = clamp(t.x + t.driveVel * h, 16, WORLD.w - 16);
+    const moved = Math.abs(nx - t.x);
+    t.fuel = Math.max(0, t.fuel - moved * 0.3);
+    const ny = state.terrain.y(nx);
+    const drop = ny - t.y;
+    t.x = nx;
+    if (drop > 26) {
+      t.fallVy = 0;
+      t.fallFrom = t.y;
+    } else {
+      t.y = ny;
+    }
+    t.tilt = clamp(Math.atan(state.terrain.slope(nx)), -0.6, 0.6);
+    if (t.aiDrive) {
+      t.aiDrive.left -= moved;
+      if (t.aiDrive.left <= 0 || t.fuel <= 0) t.aiDrive = null;
+    }
+    if (t.fuel <= 0) {
+      t.driveVel = 0;
+      t.driveDir = 0;
+      t.aiDrive = null;
+    }
+    // Pick up landed crates.
+    for (const c of state.crates) {
+      if (!c.landed || Math.abs(c.x - t.x) > 26) continue;
+      c.landed = false;
+      c.y = -999;
+      if (c.kind === 'repair') {
+        t.hp = Math.min(t.maxHp, t.hp + (t.cls === 'engineer' ? 40 : 28));
+      } else if (c.kind === 'fuel') {
+        t.fuelMax += 10;
+        t.fuel = t.fuelMax;
+      } else {
+        const specials = WEAPON_ORDER.filter((w) => w !== 'baby' && w !== 'shield' && (t.ammo[w] ?? 0) > 0);
+        const pick = specials.length > 0 ? specials[Math.floor(state.rng() * specials.length)]! : 'missile';
+        t.ammo[pick] = (t.ammo[pick] ?? 0) + 2;
+      }
+      emit(state, { type: 'cratePickup', tankId: t.id, kind: c.kind, x: t.x, y: t.y });
+    }
+    state.crates = state.crates.filter((c) => c.y > -900);
+    // Ramming a barrel sets it off.
+    for (const b of state.barrels) {
+      if (b.alive && Math.abs(b.x - t.x) < 20) explodeBarrel(state, b, t.id);
+    }
+  } else {
+    t.tilt = clamp(Math.atan(state.terrain.slope(t.x)), -0.6, 0.6);
+  }
+}
+
+function stepCrates(state: GameState, h: number): void {
+  for (const c of state.crates) {
+    if (c.landed) continue;
+    c.y += c.vy * h;
+    const gy = state.terrain.y(c.x);
+    if (c.y >= gy - 8) {
+      c.y = gy - 8;
+      c.landed = true;
+      emit(state, { type: 'crateLand', crateId: c.id, x: c.x, y: c.y });
+    }
+  }
+}
+
+/* --------------------------------------------------------------------- AI */
+
+function buildAiWorld(state: GameState): AiWorld {
+  return {
     terrain: state.terrain,
     tanks: state.tanks as unknown as AiTank[],
     wind: state.wind,
     stage: state.stage,
     rng: state.rng,
+    crates: state.crates,
+    barrels: state.barrels,
+    arena: state.arena,
+    goal: state.goal,
+    tower: state.tower,
   };
+}
+
+function aiTurn(state: GameState): void {
+  const tank = currentTank(state);
+  const world = buildAiWorld(state);
+  if (!tank.aiDrove && tank.emp <= 0) {
+    const drive = planAiDrive(world, tank as unknown as AiTank);
+    if (drive) {
+      tank.aiDrove = true;
+      tank.aiDrive = { dir: drive.dir, left: drive.dist };
+      emit(state, { type: 'drive', tankId: tank.id, x: tank.x, y: tank.y, dir: drive.dir });
+      return;
+    }
+  }
   const shot = chooseAiShot(world, tank as unknown as AiTank);
   if (!shot) return;
-  if (shot.weapon === 'shield') {
-    fireWeapon(state, { weapon: 'shield' });
+  if (shot.weapon === 'shield' || shot.weapon === 'emp') {
+    fireWeapon(state, { weapon: shot.weapon });
     return;
   }
   fireWeapon(state, { weapon: shot.weapon, angle: shot.angle, power: shot.power });
 }
 
-/** Advance the simulation by dt seconds (call every frame). */
+/** Advance the simulation by dt seconds using a fixed 120 Hz step. */
 export function update(state: GameState, dtRaw: number): void {
   if (state.phase === 'over') return;
-  const dt = Math.min(0.05, Math.max(0, dtRaw));
+  const dt = Math.min(0.1, Math.max(0, dtRaw));
+  state.acc += dt;
+  const H = 1 / 120;
+  let guard = 0;
+  while (state.acc >= H && guard++ < 14) {
+    state.acc -= H;
+    stepSim(state, H);
+    if ((state.phase as Phase) === 'over') break;
+  }
+}
+
+function stepSim(state: GameState, h: number): void {
+  stepCrates(state, h);
 
   if (state.phase === 'between') {
-    state.betweenLeft -= dt;
+    state.betweenLeft -= h;
     if (state.betweenLeft <= 0) nextTurn(state);
     return;
   }
 
   if (state.phase === 'aim') {
     const t = currentTank(state);
-    if (!t.human) {
-      state.aiDelay -= dt;
-      if (state.aiDelay <= 0) aiTurn(state);
+    for (const tank of state.tanks) {
+      tank.prevX = tank.x;
+      tank.prevY = tank.y;
     }
+    if (t.human) {
+      if (t.driveDir !== 0 || t.driveVel !== 0 || t.fallVy !== null) stepDrive(state, t, h);
+    } else {
+      if (t.aiDrive || t.fallVy !== null) {
+        stepDrive(state, t, h);
+        if (!t.aiDrive && t.fallVy === null) state.aiDelay = 0.18;
+      } else {
+        state.aiDelay -= h;
+        if (state.aiDelay <= 0) aiTurn(state);
+      }
+    }
+    checkVictory(state);
     return;
   }
 
   // phase === 'flying'
-  let remaining = dt;
+  if (state.airstrike) {
+    state.airstrike.t -= h;
+    if (state.airstrike.t <= 0) {
+      const { x, dir } = state.airstrike;
+      state.airstrike = null;
+      for (const off of [-105, -35, 35, 105]) {
+        state.extra.push(
+          spawnProjectile(state, state.tanks[state.order[state.turnIndex]!]!.id, 'missile', clamp(x + off, 20, WORLD.w - 20), 24, dir * 30, 60, { small: true }),
+        );
+      }
+    }
+  }
+  let remaining = h;
   while (remaining > 0 && state.phase === 'flying') {
-    const h = Math.min(1 / 240, remaining);
-    remaining -= h;
+    const sub = Math.min(1 / 240, remaining);
+    remaining -= sub;
     const active: Projectile[] = [];
     if (state.projectile) active.push(state.projectile);
     for (const p of state.extra) active.push(p);
@@ -740,13 +1263,25 @@ export function update(state: GameState, dtRaw: number): void {
     state.extra = [];
     const alive: Projectile[] = [];
     for (const p of active) {
-      if (stepProjectile(state, p, h)) alive.push(p);
+      if (stepProjectile(state, p, sub)) alive.push(p);
     }
     if (alive.length > 0) {
       state.projectile = alive.shift()!;
       state.extra = [...alive, ...state.extra];
     }
-    if (!state.projectile && state.extra.length === 0) {
+    if (!state.projectile && state.extra.length === 0 && !state.airstrike) {
+      // Let the AI learn from where its last shot landed.
+      if (state.lastImpact) {
+        const shooter = state.tanks[state.lastImpact.owner];
+        if (shooter && !shooter.human) {
+          const foes = state.tanks.filter((o) => o.alive && o.team !== shooter.team);
+          foes.sort((a, b) => Math.abs(a.x - shooter.x) - Math.abs(b.x - shooter.x));
+          const target = foes[0];
+          if (target) {
+            shooter.aiMemory = { dx: state.lastImpact.x - target.x, dy: state.lastImpact.y - target.y };
+          }
+        }
+      }
       if (!checkVictory(state)) {
         state.phase = 'between';
         state.betweenLeft = 0.75;
@@ -756,11 +1291,12 @@ export function update(state: GameState, dtRaw: number): void {
   }
 }
 
-/** Short aim-guide arc (first ~0.9s of flight) used by the HUD hint. */
-export function previewArc(state: GameState, points = 22): Array<{ x: number; y: number }> {
+/** Short aim-guide arc; harder difficulties see a shorter prediction. */
+export function previewArc(state: GameState, points?: number): Array<{ x: number; y: number }> {
   const t = currentTank(state);
+  const n = points ?? Math.max(6, Math.round(DIFFICULTIES[state.difficulty].preview * 30));
   const a = clamp(t.angle, 0, 89) * DEG;
-  const sp = launchSpeed(t.power, t.weapon === 'shield' ? 'baby' : t.weapon);
+  const sp = launchSpeed(t.power, t.weapon === 'shield' || t.weapon === 'emp' ? 'baby' : t.weapon);
   const tip = barrelTip(t, t.angle);
   let x = tip.x;
   let y = tip.y;
@@ -768,7 +1304,7 @@ export function previewArc(state: GameState, points = 22): Array<{ x: number; y:
   let vy = -Math.sin(a) * sp;
   const out: Array<{ x: number; y: number }> = [{ x, y }];
   const h = 1 / 60;
-  for (let i = 0; i < points * 1.8 && out.length < points; i++) {
+  for (let i = 0; i < n * 1.8 && out.length < n; i++) {
     vy += WORLD.gravity * h;
     vx += state.wind * WORLD.windAccel * h;
     x += vx * h;
@@ -780,6 +1316,108 @@ export function previewArc(state: GameState, points = 22): Array<{ x: number; y:
     if (i % 2 === 0) out.push({ x, y });
   }
   return out;
+}
+
+/* ------------------------------------------------------- save / resume */
+
+export interface SavedBattle {
+  v: 1;
+  mode: Mode;
+  difficulty: Difficulty;
+  stage: number;
+  seed: number;
+  arena: ArenaId;
+  windStrength: WindStrength;
+  teams: boolean;
+  goal: Goal;
+  turnLimit: number | null;
+  tower: Tower | null;
+  terrain: { cols: number; h: number[]; bridges: Bridge[]; lava: LavaPool[] };
+  tanks: Tank[];
+  order: number[];
+  turnIndex: number;
+  turn: number;
+  wind: number;
+  phase: 'aim' | 'between';
+  betweenLeft: number;
+  crates: Crate[];
+  barrels: Barrel[];
+  fires: Fire[];
+  nextId: number;
+  rngState: number;
+}
+
+export function serializeBattle(state: GameState): SavedBattle | null {
+  if (state.winner || (state.phase !== 'aim' && state.phase !== 'between')) return null;
+  return {
+    v: 1,
+    mode: state.mode,
+    difficulty: state.difficulty,
+    stage: state.stage,
+    seed: state.seed,
+    arena: state.arena,
+    windStrength: state.windStrength,
+    teams: state.teams,
+    goal: state.goal,
+    turnLimit: state.turnLimit,
+    tower: state.tower,
+    terrain: {
+      cols: state.terrain.cols,
+      h: Array.from(state.terrain.h),
+      bridges: state.terrain.bridges,
+      lava: state.terrain.lava,
+    },
+    tanks: state.tanks,
+    order: state.order,
+    turnIndex: state.turnIndex,
+    turn: state.turn,
+    wind: state.wind,
+    phase: state.phase,
+    betweenLeft: state.betweenLeft,
+    crates: state.crates,
+    barrels: state.barrels,
+    fires: state.fires,
+    nextId: state.nextId,
+    rngState: state.rng.state,
+  };
+}
+
+export function deserializeBattle(data: SavedBattle): GameState {
+  const terrain = Terrain.fromData(data.terrain.cols, data.terrain.h, data.arena, data.terrain.bridges, data.terrain.lava);
+  return {
+    mode: data.mode,
+    difficulty: data.difficulty,
+    stage: data.stage,
+    seed: data.seed,
+    rng: rngFromState(data.rngState),
+    terrain,
+    arena: data.arena,
+    windStrength: data.windStrength,
+    teams: data.teams,
+    goal: data.goal,
+    turnLimit: data.turnLimit,
+    tower: data.tower,
+    tanks: data.tanks,
+    order: data.order,
+    turnIndex: data.turnIndex,
+    turn: data.turn,
+    wind: data.wind,
+    phase: data.phase,
+    betweenLeft: data.betweenLeft,
+    aiDelay: 0.8,
+    projectile: null,
+    extra: [],
+    fires: data.fires,
+    crates: data.crates,
+    barrels: data.barrels,
+    airstrike: null,
+    lastImpact: null,
+    winner: null,
+    winnerTank: null,
+    events: [],
+    nextId: data.nextId,
+    acc: 0,
+  };
 }
 
 export { gauss, hashSeed };

@@ -1,0 +1,492 @@
+import { describe, expect, it } from 'vitest';
+import {
+  CAMPAIGN_STAGES,
+  DIFFICULTIES,
+  checkVictory,
+  createBattle,
+  currentTank,
+  deserializeBattle,
+  fireWeapon,
+  previewArc,
+  serializeBattle,
+  update,
+  type GameState,
+} from './game';
+import { chooseAiShot, planAiDrive, simulateShot, type AiTank, type AiWorld } from './ai';
+import { Terrain, WORLD } from './terrain';
+import { TANK_CLASSES, classUnlocked } from './tanks';
+import { migrateCampaignSave, stageStars, DEFAULT_CAMPAIGN } from './save';
+import { WEAPONS } from './weapons';
+
+function run(state: GameState, seconds: number): void {
+  const h = 1 / 120;
+  for (let t = 0; t < seconds; t += h) update(state, h);
+}
+
+function flatBattle(seed: number, opts: Parameters<typeof createBattle>[0] = { mode: 'duel', seed }): GameState {
+  const s = createBattle(opts);
+  for (let i = 0; i < s.terrain.cols; i++) s.terrain.h[i] = 420;
+  const me = currentTank(s);
+  const foe = s.tanks.find((t) => !t.human)!;
+  me.x = 300;
+  me.y = 420;
+  me.prevX = 300;
+  me.prevY = 420;
+  foe.x = 560;
+  foe.y = 420;
+  foe.prevX = 560;
+  foe.prevY = 420;
+  s.wind = 0;
+  me.facing = 1;
+  s.barrels = [];
+  return s;
+}
+
+function impactX(s: GameState): number {
+  for (let i = 0; i < 4000 && s.phase === 'flying'; i++) update(s, 1 / 120);
+  return s.lastImpact?.x ?? -1;
+}
+
+/** Ground impact x of a shot, ignoring tank direct hits (pure ballistics). */
+function groundImpactX(tank: AiTank, angle: number, power: number, wind: number, terrain: { y(x: number): number }): number {
+  const a = (angle * Math.PI) / 180;
+  const sp = (power / 100) * WORLD.maxSpeed;
+  let x = tank.x + Math.cos(a) * 34;
+  let y = tank.y - 22 - Math.sin(a) * 34;
+  let vx = tank.facing * Math.cos(a) * sp;
+  let vy = -Math.sin(a) * sp;
+  const h = 1 / 240;
+  for (let i = 0; i < 4000; i++) {
+    vy += WORLD.gravity * h;
+    vx += wind * WORLD.windAccel * h;
+    x += vx * h;
+    y += vy * h;
+    if (y >= terrain.y(x)) return x;
+  }
+  return x;
+}
+
+describe('driving', () => {
+  it('moves the tank and burns fuel', () => {
+    const s = flatBattle(42);
+    const me = currentTank(s);
+    me.driveDir = 1;
+    const fuelBefore = me.fuel;
+    run(s, 1);
+    expect(me.x).toBeGreaterThan(320);
+    expect(me.fuel).toBeLessThan(fuelBefore);
+  });
+
+  it('stops at a steep wall', () => {
+    const s = flatBattle(43);
+    for (let i = 0; i < s.terrain.cols; i++) {
+      const x = i * WORLD.step;
+      if (x >= 400 && x <= 460) s.terrain.h[i] = 420 - (x - 400) * 2;
+      if (x > 460) s.terrain.h[i] = 300;
+    }
+    const me = currentTank(s);
+    me.x = 370;
+    me.y = 420;
+    me.driveDir = 1;
+    run(s, 3);
+    expect(me.x).toBeLessThan(402);
+    expect(me.fuel).toBeGreaterThan(0);
+  });
+
+  it('tilts with the ground', () => {
+    const s = flatBattle(44);
+    for (let i = 0; i < s.terrain.cols; i++) {
+      const x = i * WORLD.step;
+      s.terrain.h[i] = 420 - Math.max(0, x - 300) * 0.4;
+    }
+    const me = currentTank(s);
+    me.x = 320;
+    me.y = s.terrain.y(320);
+    me.driveDir = 1;
+    run(s, 0.6);
+    expect(Math.abs(me.tilt)).toBeGreaterThan(0.1);
+  });
+
+  it('falls off edges and takes fall damage', () => {
+    const s = flatBattle(45);
+    for (let i = 0; i < s.terrain.cols; i++) {
+      const x = i * WORLD.step;
+      s.terrain.h[i] = x < 400 ? 420 : 560;
+    }
+    const me = currentTank(s);
+    me.x = 388;
+    me.y = 420;
+    me.driveDir = 1;
+    run(s, 3);
+    expect(me.y).toBeCloseTo(560, 0);
+    expect(me.hp).toBeLessThan(me.maxHp - 30);
+  });
+
+  it('snow keeps momentum after releasing the drive button', () => {
+    const s = flatBattle(46, { mode: 'duel', seed: 46, arena: 'snow' });
+    const me = currentTank(s);
+    me.driveDir = 1;
+    run(s, 0.5);
+    const xAtRelease = me.x;
+    me.driveDir = 0;
+    run(s, 0.3);
+    expect(me.x).toBeGreaterThan(xAtRelease + 5);
+  });
+
+  it('EMP skips the target driving on its next turn', () => {
+    const s = flatBattle(47);
+    const me = currentTank(s);
+    me.ammo.emp = 1;
+    expect(fireWeapon(s, { weapon: 'emp' })).toBe(true);
+    const foe = s.tanks.find((t) => !t.human)!;
+    expect(foe.emp).toBe(1);
+    run(s, 1.2); // between -> enemy turn begins
+    expect(currentTank(s).human).toBe(false);
+    expect(currentTank(s).fuel).toBe(0);
+  });
+});
+
+describe('new weapons', () => {
+  it('bouncer bounces before exploding', () => {
+    const s = flatBattle(50);
+    const me = currentTank(s);
+    me.ammo.bouncer = 1;
+    expect(fireWeapon(s, { angle: 55, power: 45, weapon: 'bouncer' })).toBe(true);
+    run(s, 8);
+    expect(s.events.some((e) => e.type === 'bounce')).toBe(true);
+    expect(s.events.some((e) => e.type === 'explode' && e.weapon === 'bouncer')).toBe(true);
+  });
+
+  it('drill cluster burrows chambers below the surface', () => {
+    const s = flatBattle(51);
+    const me = currentTank(s);
+    me.ammo.drill = 1;
+    expect(fireWeapon(s, { angle: 45, power: 55, weapon: 'drill' })).toBe(true);
+    run(s, 8);
+    expect(s.events.some((e) => e.type === 'split' && e.count === 3)).toBe(true);
+    const x = s.lastImpact!.x;
+    expect(s.terrain.y(x)).toBeGreaterThan(440);
+  });
+
+  it('dirt bomb adds ground instead of removing it', () => {
+    const s = flatBattle(52);
+    const me = currentTank(s);
+    me.ammo.dirt = 1;
+    expect(fireWeapon(s, { angle: 45, power: 55, weapon: 'dirt' })).toBe(true);
+    run(s, 6);
+    expect(s.events.some((e) => e.type === 'dirt')).toBe(true);
+    let min = 420;
+    for (const h of s.terrain.h) min = Math.min(min, h);
+    expect(min).toBeLessThan(400);
+  });
+
+  it('airstrike drops four bombs around the predicted impact', () => {
+    const s = flatBattle(53);
+    const me = currentTank(s);
+    me.ammo.airstrike = 1;
+    expect(fireWeapon(s, { angle: 45, power: 60, weapon: 'airstrike' })).toBe(true);
+    expect(s.events.some((e) => e.type === 'airstrike')).toBe(true);
+    run(s, 8);
+    const bombs = s.events.filter((e) => e.type === 'explode' && e.weapon === 'missile' && e.small);
+    expect(bombs.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('homing shell steers toward the target', () => {
+    const a = flatBattle(54);
+    a.tanks.find((t) => !t.human)!.x = 680;
+    fireWeapon(a, { angle: 22, power: 52, weapon: 'baby' });
+    const babyX = impactX(a);
+    const b = flatBattle(54);
+    b.tanks.find((t) => !t.human)!.x = 680;
+    b.tanks.find((t) => t.human)!.ammo.homing = 1;
+    fireWeapon(b, { angle: 22, power: 52, weapon: 'homing' });
+    const homingX = impactX(b);
+    expect(Math.abs(homingX - 680)).toBeLessThan(Math.abs(babyX - 680));
+  });
+
+  it('every weapon has a distinct identity and sane numbers', () => {
+    const ids = Object.keys(WEAPONS);
+    expect(ids.length).toBeGreaterThanOrEqual(16);
+    for (const id of ids) {
+      const w = WEAPONS[id as keyof typeof WEAPONS];
+      expect(w.he.length).toBeGreaterThan(0);
+      expect(w.en.length).toBeGreaterThan(0);
+      expect(w.radius).toBeGreaterThanOrEqual(0);
+    }
+  });
+});
+
+describe('battlefield events', () => {
+  it('crates parachute in on later turns and can be picked up', () => {
+    const s = flatBattle(60);
+    for (const t of s.tanks) {
+      t.maxHp = 500;
+      t.hp = 500;
+    }
+    let dropped = false;
+    for (let i = 0; i < 120 * 90 && !dropped; i++) {
+      if (s.phase === 'aim' && currentTank(s).human) {
+        fireWeapon(s, { angle: 85, power: 15, weapon: 'baby' });
+      }
+      update(s, 1 / 120);
+      dropped = s.events.some((e) => e.type === 'crateDrop');
+      if (s.phase === 'over') break;
+    }
+    expect(dropped).toBe(true);
+    // Force a landed repair crate onto the player and drive over it.
+    const me = currentTank(s);
+    if (!me.human || s.phase === 'over') return;
+    me.hp = 50;
+    s.crates.push({ id: 999, kind: 'repair', x: me.x + 12, y: me.y - 8, vy: 0, landed: true });
+    me.driveDir = 1;
+    run(s, 0.4);
+    expect(me.hp).toBeGreaterThan(50);
+    expect(s.events.some((e) => e.type === 'cratePickup' && e.kind === 'repair')).toBe(true);
+  });
+
+  it('explosive barrels chain when hit', () => {
+    const s = flatBattle(61);
+    s.barrels = [{ id: 1, x: 560, y: 420, alive: true }];
+    const me = currentTank(s);
+    me.ammo.missile = 1;
+    fireWeapon(s, { angle: 45, power: 47, weapon: 'missile' });
+    run(s, 8);
+    expect(s.events.some((e) => e.type === 'barrel')).toBe(true);
+    expect(s.barrels[0]!.alive).toBe(false);
+  });
+
+  it('wind is announced at turn start and respects the strength option', () => {
+    const calm = createBattle({ mode: 'duel', seed: 70, windStrength: 'calm' });
+    const storm = createBattle({ mode: 'duel', seed: 70, windStrength: 'storm' });
+    expect(Math.abs(calm.wind)).toBeLessThanOrEqual(3.5);
+    expect(Math.abs(storm.wind)).toBeGreaterThanOrEqual(3.5);
+    const s = flatBattle(71);
+    fireWeapon(s, { angle: 80, power: 20, weapon: 'baby' });
+    run(s, 6);
+    expect(s.events.some((e) => e.type === 'wind')).toBe(true);
+  });
+
+  it('canyon bridges break under fire and drop what stands on them', () => {
+    const t = Terrain.generate(80, 'canyon');
+    expect(t.bridges.length).toBe(2);
+    const b = t.bridges[0]!;
+    const cx = (b.x0 + b.x1) / 2;
+    const deckY = t.y(cx);
+    expect(deckY).toBeLessThan(t.groundY(cx));
+    const broken = t.carve(cx, deckY, 40);
+    expect(broken.length).toBe(1);
+    expect(b.alive).toBe(false);
+    expect(t.y(cx)).toBeGreaterThan(deckY + 50);
+  });
+
+  it('volcano lava burns tanks that park in it', () => {
+    const s = createBattle({ mode: 'duel', seed: 81, arena: 'volcano' });
+    expect(s.terrain.lava.length).toBeGreaterThan(0);
+    const pool = s.terrain.lava[0]!;
+    const me = currentTank(s);
+    me.x = (pool.x0 + pool.x1) / 2;
+    me.y = s.terrain.y(me.x);
+    const hpBefore = me.hp;
+    fireWeapon(s, { angle: 85, power: 15, weapon: 'baby' });
+    run(s, 8);
+    expect(s.events.some((e) => e.type === 'lava')).toBe(true);
+    expect(me.hp).toBeLessThan(hpBefore);
+  });
+});
+
+describe('tank classes and teams', () => {
+  it('classes have real trade-offs and unlock by wins', () => {
+    expect(TANK_CLASSES.heavy.maxHp).toBeGreaterThan(TANK_CLASSES.scout.maxHp);
+    expect(TANK_CLASSES.scout.fuel).toBeGreaterThan(TANK_CLASSES.heavy.fuel);
+    expect(TANK_CLASSES.artillery.damageMul).toBeGreaterThan(TANK_CLASSES.standard.damageMul);
+    expect(classUnlocked('heavy', 1)).toBe(false);
+    expect(classUnlocked('heavy', 2)).toBe(true);
+    expect(classUnlocked('engineer', 6)).toBe(true);
+  });
+
+  it('hotseat supports four players', () => {
+    const s = createBattle({ mode: 'hotseat', seed: 90, hotseatPlayers: 4 });
+    expect(s.tanks.length).toBe(4);
+    expect(s.tanks.every((t) => t.human)).toBe(true);
+    for (const t of s.tanks) if (t.id !== 3) t.alive = false;
+    expect(checkVictory(s)).toBe(true);
+    expect(s.winner).toBe('p4');
+  });
+
+  it('teams mode gives the player an ally', () => {
+    const s = createBattle({ mode: 'rumble', seed: 91, enemyCount: 2, teams: true });
+    expect(s.tanks.length).toBe(4);
+    const ally = s.tanks.find((t) => !t.human && t.team === 0);
+    expect(ally).toBeTruthy();
+    expect(s.tanks.filter((t) => t.team === 1).length).toBe(2);
+  });
+});
+
+describe('campaign', () => {
+  it('has twelve stages with a boss at the end of each region', () => {
+    expect(CAMPAIGN_STAGES.length).toBe(12);
+    const bosses = CAMPAIGN_STAGES.filter((s) => s.boss).map((s) => s.id);
+    expect(bosses).toEqual([4, 8, 12]);
+    expect(CAMPAIGN_STAGES[2]!.enemies).toBe(2);
+    expect(CAMPAIGN_STAGES[2]!.difficulty).toBe('normal');
+  });
+
+  it('boss battles field an armoured boss and an ally', () => {
+    const s = createBattle({ mode: 'campaign', stage: 4, seed: 95 });
+    const boss = s.tanks.find((t) => t.armor > 0)!;
+    expect(boss).toBeTruthy();
+    expect(boss.maxHp).toBeGreaterThanOrEqual(210);
+    expect(boss.shield).toBe(true);
+    expect(s.tanks.length).toBe(3);
+    expect(s.goal).toBe('boss');
+  });
+
+  it('protect stages spawn a tower and losing it loses the battle', () => {
+    const s = createBattle({ mode: 'campaign', stage: 6, seed: 96 });
+    expect(s.tower).toBeTruthy();
+    s.tower!.hp = 0;
+    expect(checkVictory(s)).toBe(true);
+    expect(s.winner).toBe('enemy');
+  });
+
+  it('turn-limited stages are lost when the turns run out', () => {
+    const s = createBattle({ mode: 'campaign', stage: 5, seed: 97 });
+    expect(s.turnLimit).toBe(8);
+    s.turn = 8;
+    s.phase = 'between';
+    s.betweenLeft = 0;
+    update(s, 1 / 120);
+    expect(s.winner).toBe('enemy');
+    expect(s.phase).toBe('over');
+  });
+
+  it('stars reward health and accuracy', () => {
+    expect(stageStars(0.9, 0.5, null, 4)).toBe(3);
+    expect(stageStars(0.2, 0.1, null, 4)).toBe(1);
+    expect(stageStars(0.9, 0.1, 8, 6)).toBe(3);
+  });
+});
+
+describe('save migration and battle resume', () => {
+  it('migrates a real 1.0.0 save', () => {
+    const old = { stage: 3, scrap: 450, ammo: { missile: 2, roller: 1 }, done: false, wins: 2 };
+    const m = migrateCampaignSave(old);
+    expect(m.v).toBe(2);
+    expect(m.stage).toBe(3);
+    expect(m.scrap).toBe(450);
+    expect(m.wins).toBe(2);
+    expect(m.ammo.missile).toBe(2);
+    expect(m.stars[1]).toBe(1);
+    expect(m.stars[2]).toBe(1);
+  });
+
+  it('a finished 1.0.0 campaign continues at stage five', () => {
+    const old = { stage: 4, scrap: 900, ammo: {}, done: true, wins: 4 };
+    const m = migrateCampaignSave(old);
+    expect(m.stage).toBe(5);
+    expect(m.done).toBe(false);
+    expect(m.stars[4]).toBe(1);
+  });
+
+  it('garbage saves fall back to defaults', () => {
+    expect(migrateCampaignSave(null).stage).toBe(DEFAULT_CAMPAIGN.stage);
+    expect(migrateCampaignSave('nope').scrap).toBe(0);
+  });
+
+  it('a serialized battle resumes with the same rng stream', () => {
+    const s = createBattle({ mode: 'duel', seed: 100, difficulty: 'normal' });
+    const data = serializeBattle(s)!;
+    expect(data).toBeTruthy();
+    const a = deserializeBattle(JSON.parse(JSON.stringify(data)));
+    const b = deserializeBattle(JSON.parse(JSON.stringify(data)));
+    run(a, 12);
+    run(b, 12);
+    expect(a.turn).toBe(b.turn);
+    expect(a.wind).toBe(b.wind);
+    expect(a.tanks.map((t) => [t.x, t.hp])).toEqual(b.tanks.map((t) => [t.x, t.hp]));
+    expect(Array.from(a.terrain.h)).toEqual(Array.from(b.terrain.h));
+  });
+
+  it('does not serialize mid-flight or finished battles', () => {
+    const s = flatBattle(101);
+    fireWeapon(s, { angle: 45, power: 60, weapon: 'baby' });
+    expect(serializeBattle(s)).toBeNull();
+  });
+});
+
+describe('AI behaviour', () => {
+  it('plans and fires a turn well inside 1.5 seconds', () => {
+    const s = createBattle({ mode: 'rumble', seed: 110, enemyCount: 3, difficulty: 'hard' });
+    const world: AiWorld = {
+      terrain: s.terrain,
+      tanks: s.tanks as unknown as AiTank[],
+      wind: s.wind,
+      stage: s.stage,
+      rng: s.rng,
+      crates: s.crates,
+      barrels: s.barrels,
+      arena: s.arena,
+    };
+    const tank = s.tanks.find((t) => !t.human)! as unknown as AiTank;
+    const t0 = performance.now();
+    planAiDrive(world, tank);
+    chooseAiShot(world, tank);
+    const ms = performance.now() - t0;
+    expect(ms).toBeLessThan(1500);
+  });
+
+  it('corrects toward the previous miss', () => {
+    const terrain = Terrain.generate(111);
+    for (let i = 0; i < terrain.cols; i++) terrain.h[i] = 430;
+    const mk = (mem: { dx: number; dy: number } | null): AiTank => ({
+      id: 1, x: 250, y: 430, facing: 1, angle: 45, power: 60, hp: 100, alive: true, human: false,
+      ammo: { baby: Infinity } as AiTank['ammo'], weapon: 'baby',
+      ai: { aimErr: 0, powerErr: 0, smart: true }, aiMemory: mem,
+    });
+    const target: AiTank = {
+      id: 0, x: 700, y: 430, facing: -1, angle: 45, power: 60, hp: 100, alive: true, human: true,
+      ammo: { baby: Infinity } as AiTank['ammo'], weapon: 'baby',
+      ai: { aimErr: 0, powerErr: 0, smart: false },
+    };
+    const world: AiWorld = { terrain, tanks: [target, mk(null)], wind: 0, stage: 3, rng: () => 0.5 };
+    const plain = chooseAiShot(world, mk(null))!;
+    const corrected = chooseAiShot(world, mk({ dx: 100, dy: 0 }))!;
+    const missPlain = simulateShot(world, mk(null), plain.angle, plain.power, 'baby', target);
+    expect(missPlain).toBeLessThan(20);
+    // With a remembered 100-unit overshoot the AI aims ~55 units short on purpose.
+    const ixPlain = groundImpactX(mk(null), plain.angle, plain.power, 0, terrain);
+    const ixCorrected = groundImpactX(mk({ dx: 100, dy: 0 }), corrected.angle, corrected.power, 0, terrain);
+    expect(ixPlain - ixCorrected).toBeGreaterThan(35);
+    expect(ixPlain - ixCorrected).toBeLessThan(75);
+  });
+
+  it('drives out of a hole to regain line of sight', () => {
+    const terrain = {
+      y(x: number): number {
+        return Math.abs(x - 400) < 60 ? 520 : 400;
+      },
+      slope(x: number): number {
+        return (this.y(x + 8) - this.y(x - 8)) / 16;
+      },
+    };
+    const shooter: AiTank = {
+      id: 1, x: 400, y: 520, facing: 1, angle: 45, power: 60, hp: 100, alive: true, human: false,
+      ammo: { baby: Infinity } as AiTank['ammo'], weapon: 'baby',
+      ai: { aimErr: 3, powerErr: 5, smart: true }, fuel: 100,
+    };
+    const target: AiTank = {
+      id: 0, x: 750, y: 400, facing: -1, angle: 45, power: 60, hp: 100, alive: true, human: true,
+      ammo: { baby: Infinity } as AiTank['ammo'], weapon: 'baby',
+      ai: { aimErr: 0, powerErr: 0, smart: false },
+    };
+    const drive = planAiDrive({ terrain, tanks: [target, shooter], wind: 0, stage: 3, rng: () => 0.5 }, shooter);
+    expect(drive).not.toBeNull();
+  });
+
+  it('first shots are rougher than corrected shots on easy', () => {
+    expect(DIFFICULTIES.easy.firstShot).toBeGreaterThan(DIFFICULTIES.insane.firstShot);
+    const easy = createBattle({ mode: 'duel', seed: 112, difficulty: 'easy' });
+    const insane = createBattle({ mode: 'duel', seed: 112, difficulty: 'insane' });
+    expect(previewArc(easy).length).toBeGreaterThan(previewArc(insane).length);
+  });
+});

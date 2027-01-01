@@ -788,14 +788,7 @@ function explode(
       for (const rider of state.tanks) {
         if (rider.alive && rider.x >= b.x0 && rider.x <= b.x1 && rider.fallVy === null &&
             Math.abs(rider.y - b.y) < 2 && state.terrain.y(rider.x) - b.y > 140) {
-          rider.y = state.terrain.y(rider.x);
-          // Flatten the impact bed, keeping both centre samples identical
-          // when the bridge midpoint lies between heightmap columns.
-          const bed = Math.max(state.terrain.h[Math.floor(rider.x/WORLD.step)], state.terrain.h[Math.ceil(rider.x/WORLD.step)]);
-          const half = 25 * TANK_CLASSES[rider.cls].size;
-          for (let i = Math.floor((rider.x-half)/WORLD.step); i <= Math.ceil((rider.x+half)/WORLD.step); i++) {
-            state.terrain.h[i] = Math.max(bed, state.terrain.h[i]);
-          }
+          compactBed(state.terrain, rider);
           rider.y = state.terrain.y(rider.x);
           emit(state, { type:'fall', tankId:rider.id, x:rider.x, y:rider.y });
           applyDamage(state, rider, 999, ownerId, x, y, true);
@@ -877,13 +870,20 @@ function explode(
     const bed = soil.y(tank.x);
     if (tank.fallVy !== null || bed <= tank.y + 2 || bed > tank.y + 20 ||
         Math.abs(tank.x - x) > radius * 0.5 || !soil.loose) continue;
-    const half = 25 * TANK_CLASSES[tank.cls].size;
-    for (let i = Math.max(0, Math.floor((tank.x-half)/WORLD.step));
-         i <= Math.min(soil.cols-1, Math.ceil((tank.x+half)/WORLD.step)); i++) {
-      soil.h[i] = Math.max(soil.h[i], bed);
-    }
+    compactBed(soil, tank);
   }
   refreshGround(state);
+}
+
+function compactBed(soil: Terrain, tank: Tank): void {
+  const size = TANK_CLASSES[tank.cls].size;
+  const reach = 39 * size;
+  const bed = Math.max(soil.h[Math.floor(tank.x/WORLD.step)], soil.h[Math.ceil(tank.x/WORLD.step)]);
+  for (let i = Math.max(0, Math.floor((tank.x-reach)/WORLD.step));
+       i <= Math.min(soil.cols-1, Math.ceil((tank.x+reach)/WORLD.step)); i++) {
+    const edge = Math.max(0, Math.abs(i*WORLD.step-tank.x) - 25*size - WORLD.step);
+    soil.h[i] = Math.max(soil.h[i], bed - edge);
+  }
 }
 
 function refreshGround(state: GameState): void {
@@ -1104,7 +1104,7 @@ function stepDrive(state: GameState, t: Tank, h: number): void {
     if (drop > 26 && downhill > 0 && t.tilt * dir > 0) {
       // Commit to one direction and at most one tread length. Re-evaluating
       // the downhill side mid-fall can oscillate forever in a narrow ravine.
-      if (ny < state.terrain.y(nx) - 20) t.slideTo = clamp(nx + Math.sign(t.driveVel) * 32, 16, WORLD.w - 16);
+      if (ny < state.terrain.y(nx) - 20) t.slideTo = clamp(nx + Math.sign(t.driveVel) * 42*cls.size, 16, WORLD.w - 16);
       t.fallVy = 0;
       t.fallFrom = t.y;
     } else {
@@ -1135,7 +1135,7 @@ function stepDrive(state: GameState, t: Tank, h: number): void {
 function checkDriveContacts(state: GameState, t: Tank): void {
   // Pick up landed crates.
   for (const c of state.crates) {
-    if (!c.landed || Math.abs(c.x - t.x) > 26) continue;
+    if (!c.landed || Math.abs(c.y+8-t.y) > 26 || Math.abs(c.x - t.x) > 25*TANK_CLASSES[t.cls].size + 12) continue;
     c.landed = false;
     c.y = -999;
     if (c.kind === 'repair') {

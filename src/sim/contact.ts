@@ -34,6 +34,21 @@ export function support(t: Chassis, terrain: Terrain): number {
     else low = m;
     if (height >= terrain.y(t.x) - 0.00001) break;
   }
+  // The glacis projects past the track and the turret swings out on
+  // pitched tanks. Bound the swept silhouette outside the tread interval.
+  const reach = half * 1.56;
+  for (let side = -1; side <= 1; side += 2) {
+    const end = t.x + side*reach;
+    best = Math.min(best,terrain.y(end)-side*reach*pitch+reach-half);
+    for (let i=Math.ceil(side*t.x/WORLD.step+half/WORLD.step); i*WORLD.step-side*t.x < reach; i++) {
+      const dx=i*WORLD.step-side*t.x;
+      best=Math.min(best,terrain.y(side*i*WORLD.step)-side*dx*pitch+dx-half);
+    }
+    for (const bridge of terrain.bridges) {
+      const dx=side*((side===1?bridge.x0:bridge.x1)-t.x);
+      if (bridge.alive && dx>half && dx<=reach) best=Math.min(best,bridge.y-side*dx*pitch+dx-half);
+    }
+  }
   t.tilt = Math.atan(pitch);
   return best;
 }

@@ -1260,7 +1260,7 @@ function stepSim(state: GameState, h: number): void {
 
   if (state.phase === 'between') {
     state.betweenLeft -= h;
-    if (state.betweenLeft <= 0 && !state.tanks.some(t => t.alive && t.fallOwner !== undefined && t.fallVy !== null)) nextTurn(state);
+    if (state.betweenLeft <= 0 && !state.tanks.some(t => t.alive && t.fallVy !== null)) nextTurn(state);
     return;
   }
 

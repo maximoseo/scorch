@@ -78,7 +78,7 @@ export const STRINGS: Dict = {
   'battle.drive': { he: 'נהיגה', en: 'Drive' },
   'battle.fuel': { he: 'דלק', en: 'Fuel' },
   'battle.sliders': { he: 'כיוון עדין', en: 'Fine aim' },
-  'battle.dragHint': { he: 'גררו לכיוון · הקישו על המפה לתצפית', en: 'Drag to aim · Tap map for overview' },
+  'battle.dragHint': { he: 'גררו כדי לכוון · הקישו על המפה לתצפית', en: 'Drag to aim · Tap map for overview' },
   'battle.zoomHint': { he: 'צבטו לזום · הקשה כפולה לאיפוס', en: 'Pinch to zoom · double-tap to reset' },
   'battle.windShift': { he: 'הרוח משתנה', en: 'Wind shifting' },
   'battle.skip': { he: 'הקשה לדילוג', en: 'Tap to skip' },

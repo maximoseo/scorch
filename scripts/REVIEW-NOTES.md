@@ -1,0 +1,64 @@
+# Scorch — review response & design notes
+
+Response to REVIEW-1.md and REVIEW-2.md (claude-gti, release controller).
+Systems were already green; this pass fixed the look, layout and copy.
+
+## Review 2 — root cause fixed first
+- `box()` in `scripts/make-tanks.py` scaled a unit cube by `size/2`, halving every
+  box while `cyl()` stayed full size — so hulls/turrets/tracks were half-size and
+  the tanks looked like floating pieces. Fixed to `o.scale = size`.
+- Added a structural **touch test** (world-space AABB overlap with a small margin)
+  that fails the build if the turret, barrel or track does not touch its parent.
+- Barrel breech now starts inside the mantlet; hull meets the track guards; turret
+  sits on the hull; tracks are one closed belt with links, road wheels, sprocket, idler.
+- GLBs reduced from ~600 KB to **171–208 KB** each (bevel segments 1, no link bevels,
+  fewer wheel verts, removed redundant hubs). All under 300 KB; ~1.8–2.2k tris each.
+
+## Review 1 — what changed
+- **A composition/contrast:** neutral tone mapping + lighter fog; bright saturated
+  playable topsoil with a lit rim, darker earth/rock layers, cool hazier ridges;
+  fixed the back-face-culled cut-away face; turn-start establishing shot frames both
+  tanks then settles; impact flash reduced and zoom capped so terrain/target stay
+  readable; health bars green/amber/red + floating damage numbers.
+- **A tanks/props/sky:** real assembled Blender tanks (5 distinct silhouettes);
+  cacti with arms/ribs, rocks, bushes, fences, ruins, spires, vents per arena;
+  sky sun/moon disc + cloud layers + drifting birds and a distant plane; airborne
+  dust/snow/embers.
+- **B controls/layout:** compact dock (drive · weapon · drive · fire) with the full
+  weapon name; fuel bars attached to the drive buttons; flip = "היפוך צד" and fine =
+  "כוונון" with icons; drag hint only on the first turns; solid weapon panel;
+  locked campaign stages readable (≥4.5:1) with reward + arena colour thumbnail;
+  landscape keeps controls in one low row and the aim readout at the top.
+- **C Hebrew:** hotseat = "משחק משותף" / "שניים ומעלה באותו מכשיר"; subtitle without
+  vowel marks and normal spacing; tutorial = "הדרכה קצרה"; full string pass
+  (e.g. "הפגיעה הטובה ביותר", "הפגז בתעופה").
+
+## D — five things the reference games do better, and what we changed
+Studied the public design of Tank Stars, ShellShock Live, Pocket Tanks,
+Worms W.M.D and Hills of Steel (no art/names/code copied):
+
+1. **Instantly readable, chunky tanks with clear team identity** (Tank Stars,
+   Pocket Tanks). → Rebuilt assembled low-poly tanks with team paint + a colour-blind
+   shape marker per seat, and enlarged the aiming tank ~1.5× so it reads in half a
+   second on a phone in daylight.
+2. **Aim preview + last-shot trace make wind/angle learning fast** (ShellShock Live).
+   → Added a difficulty-scaled predicted arc and a faint trace of your previous shot,
+   plus drag-to-aim with live angle/power beside the finger and ±1° fine steps.
+3. **Strong weapon identity and always-visible turn state** (Worms W.M.D). → All 17
+   weapons have distinct flight/sound/impact; a weapon picker shows icon + one-line
+   effect + count; wind/turn/health/fuel stay on screen with nothing covering tanks.
+4. **Driving is the game, with fuel/momentum and meaningful terrain** (Hills of
+   Steel). → Fuel-limited driving with slope speed, steep walls, tilt, cliff falls and
+   snow momentum; the AI drives to escape holes, gain line of sight or reach crates.
+5. **Juicy layered impacts and a camera that sells the hit** (Pocket Tanks, Tank
+   Stars). → Layered flash/fireball/shock-ring/debris/smoke/crater-glow, trauma shake,
+   impact zoom and brief slow-mo with tap-to-skip, and a turn-start establishing shot.
+
+## Still weak / not verified (honest)
+- Frame time was measured under headless **software WebGL (SwiftShader)**, not a real
+  device GPU; 60 fps on a mid-range Android is engineered for (low-poly, one shadow
+  light, capped particles, auto quality tiers) but not proven on hardware here.
+- No emulator on the task's own ports was free, so the debug APK was built and
+  inspected (package/signer/size/assets) but not installed/launched on a device.
+- Sky still occupies a large share of a tall phone screen; mitigated with clouds,
+  sun, birds and a higher horizon, but a portrait phone inherently shows more sky.

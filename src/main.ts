@@ -204,7 +204,7 @@ function weaponIcon(id: WeaponId): string {
 function menuHTML(): string {
   const langBtn = settings.lang === 'he' ? 'EN' : 'עב';
   const soundIcon = settings.sound ? ICON_SOUND_ON : ICON_SOUND_OFF;
-  const titleSub = settings.lang === 'he' ? 'טַנְקִים עַל קַו הָאֹפֶק' : 'TANKS AT DUSK';
+  const titleSub = settings.lang === 'he' ? 'טנקים על קו האופק' : 'TANKS AT DUSK';
   const campaignLabel = campaign.done
     ? t('menu.campaignDone')
     : campaign.stage > 1
@@ -659,7 +659,7 @@ function syncBattleUi(force = false): void {
   let pillClass = 'turn-pill';
   if (st.phase === 'over') pillText = t('result.win');
   else if (st.phase === 'flying') {
-    pillText = t('battle.aiming');
+    pillText = t('battle.flying');
     pillClass += human ? '' : ' enemy';
   } else if (st.mode === 'hotseat') {
     pillText = t(`battle.turn.p${tank.id + 1}`);
@@ -1068,6 +1068,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'open-hotseat':
       synth.click();
       showOverlay(`<div class="panel"><div class="sheet-head"><h2>${t('menu.hotseat')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('common.close')}</button></div>
+        <p class="panel-sub">${t('menu.hotseat.desc')}</p>
         <div class="field-label">${t('mode.players')}</div>
         <div class="chips">${[2, 3, 4].map((n) => `<button class="chip ${hotseatPlayers === n ? 'active' : ''}" data-action="hotseat-go" data-n="${n}">${n}</button>`).join('')}</div>
         <div style="height:14px"></div><button class="btn btn-hot btn-block" data-action="hotseat-go" data-n="${hotseatPlayers}">${t('menu.start')}</button></div>`, true);

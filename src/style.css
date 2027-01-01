@@ -197,11 +197,10 @@ bdi {
   filter: drop-shadow(0 6px 18px rgba(255, 110, 50, 0.35));
 }
 .title-he {
-  font-size: 15px;
+  font-size: 16px;
   font-weight: 700;
-  letter-spacing: 0.42em;
+  letter-spacing: 0.04em;
   color: var(--amber);
-  text-indent: 0.42em;
   margin-top: -2px;
 }
 .tagline {

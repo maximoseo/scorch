@@ -1587,6 +1587,12 @@ input.vol {
 .weapon-btn .weapon-meta small {display:none}
 .weapon-btn .weapon-meta strong {line-height:1.24}
 .drag-hint {color:#fff6e7;background:#161328bf}
+.drag-hint span::before { content: ' · '; }
+@media (max-width: 469px) {
+  .drag-hint { border-radius: 12px; text-align: center; }
+  .drag-hint span { display: block; }
+  .drag-hint span::before { content: none; }
+}
 .finger-label {white-space:nowrap}
 @media(max-width:699px) {
   .controls {grid-template-columns:48px 48px minmax(0,1fr) minmax(68px,22%);grid-template-areas:'aim aim aim aim' 'dl dr weapon fire';gap:6px}

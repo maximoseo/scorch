@@ -492,7 +492,7 @@ function renderBattle(): void {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5"/></svg>
           </button>
         </div>
-        <div class="drag-hint">${t('battle.dragHint')}</div>
+        <div class="drag-hint">${t('battle.dragHint')}<span>${t('battle.zoomHint')}</span></div>
       </div>
       <div class="controls">
         <div class="ctl-aim">
@@ -788,7 +788,8 @@ function syncBattleUi(force = false): void {
   syncAim(tank);
   const wdef = WEAPONS[tank.weapon];
   const wname = settings.lang === 'he' ? wdef.he : wdef.en;
-  const ammoTxt = wdef.ammo === null ? '∞' : String(tank.ammo[tank.weapon] ?? 0);
+  const utility = tank.weapon === 'shield' || tank.weapon === 'emp';
+  const ammoTxt = utility ? '⚡' : wdef.ammo === null ? '∞' : String(tank.ammo[tank.weapon] ?? 0);
   refs.weaponBtn.innerHTML = `
     <span class="weapon-dot" style="--wc:${wdef.color}">${weaponIcon(tank.weapon)}</span>
     <span class="weapon-meta"><strong>${wname}</strong><small>${t('battle.weapon')}</small></span>
@@ -1688,9 +1689,10 @@ function drawMap(c:CanvasRenderingContext2D, st:GameState): void {
     c.fill();
     c.stroke();
   }
-  if(st.projectile) {
-    c.fillStyle='#fff';
-    c.fillRect(x(st.projectile.x)-4,Math.max(0,y(st.projectile.y)-4),8,8);
+  c.fillStyle = '#fff';
+  for (let i = -1; i < st.extra.length; i++) {
+    const shot = i < 0 ? st.projectile : st.extra[i];
+    if (shot) c.fillRect(x(shot.x)-4, Math.max(0,y(shot.y)-4), 8, 8);
   }
 }
 

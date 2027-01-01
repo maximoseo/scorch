@@ -15,6 +15,9 @@ try {
     for (const lang of ['he','en']) {
       const page = await browser.newPage({viewport:{width:390,height:844}, hasTouch:true, isMobile:true, serviceWorkers:'block'});
       page.on('pageerror',e=>errors.push(e.message));
+      page.on('console', msg => {
+        if (msg.type() === 'error') errors.push(arena + ' ' + lang + ' ' + msg.text());
+      });
       await page.route('**/*', route=>{
         const url = new URL(route.request().url());
         if(url.origin!==new URL(base).origin) return route.abort();
@@ -37,10 +40,12 @@ try {
       },{save,lang});
       await page.goto(base);
       await page.click('[data-action="continue-battle"]');
-      await page.waitForFunction(()=>window.__scorchRenderer?.tankViews.get(1)?.rig.getObjectByName('Muzzle'));
+      await page.waitForFunction(() => [0, 1].every(id =>
+        window.__scorchRenderer?.tankViews.get(id)?.rig.getObjectByName('Muzzle')));
       await page.evaluate(()=>window.freezeGame());
       await page.waitForTimeout(250);
       const capture = async name=>{
+        if (process.env.PHASES && !process.env.PHASES.split(',').includes(name)) return;
         for(const [width,height] of [[390,844],[412,915],[800,1280],[1440,900]]){
           await page.setViewportSize({width,height});
           await page.waitForTimeout(50);

@@ -1,0 +1,94 @@
+import { describe, expect, it, vi } from 'vitest';
+import { backAction, repeatOptions, tutorialAdvance, SingleTimer } from './uiLogic';
+import { resetCampaignProgress, type CampaignSave } from '../sim/save';
+import { createBattle } from '../sim/game';
+
+describe('backAction', () => {
+  const battle = { screen: 'battle' as const, paused: false, resultShown: false };
+  it('result window goes to the menu, never just closes (would stuck the game)', () => {
+    expect(backAction({ ...battle, overlay: 'result', resultShown: true })).toBe('quit-menu');
+    expect(backAction({ ...battle, overlay: 'none', resultShown: true })).toBe('quit-menu');
+  });
+  it('pause resumes; settings opened from pause returns to pause', () => {
+    expect(backAction({ ...battle, overlay: 'pause', paused: true })).toBe('resume');
+    expect(backAction({ ...battle, overlay: 'settings', paused: true })).toBe('show-pause');
+    expect(backAction({ ...battle, overlay: 'settings', paused: false })).toBe('close-overlay');
+  });
+  it('update->later, tutorial->skip, weapons/whatsnew->close', () => {
+    expect(backAction({ ...battle, overlay: 'update' })).toBe('update-later');
+    expect(backAction({ ...battle, overlay: 'tutorial' })).toBe('tutorial-skip');
+    expect(backAction({ ...battle, overlay: 'weapons' })).toBe('close-overlay');
+    expect(backAction({ ...battle, overlay: 'whatsnew' })).toBe('close-overlay');
+  });
+  it('no overlay in battle pauses; outside battle goes to menu', () => {
+    expect(backAction({ ...battle, overlay: 'none' })).toBe('battle-pause');
+    expect(backAction({ screen: 'campaign', overlay: 'none', paused: false, resultShown: false })).toBe('menu-main');
+    expect(backAction({ screen: 'menu', overlay: 'none', paused: false, resultShown: false })).toBe('none');
+  });
+});
+
+describe('repeatOptions', () => {
+  it('keeps wind, teams and enemy count for a 2v2 storm rumble', () => {
+    const s = createBattle({ mode: 'rumble', seed: 5, enemyCount: 3, teams: true, windStrength: 'storm', arena: 'snow', difficulty: 'hard' });
+    const o = repeatOptions(s);
+    expect(o.wind).toBe('storm');
+    expect(o.teams).toBe(true);
+    expect(o.enemyCount).toBe(3);
+    expect(o.arena).toBe('snow');
+    expect(o.difficulty).toBe('hard');
+  });
+  it('keeps a 2-tank rumble and hotseat player count', () => {
+    const r = createBattle({ mode: 'rumble', seed: 6, enemyCount: 1 });
+    expect(repeatOptions(r).enemyCount).toBe(1);
+    const h = createBattle({ mode: 'hotseat', seed: 7, hotseatPlayers: 3 });
+    expect(repeatOptions(h).hotseatPlayers).toBe(3);
+  });
+});
+
+describe('tutorialAdvance', () => {
+  it('drive then aim advance, but the wind card never advances on a finger move', () => {
+    expect(tutorialAdvance(0, true, false)).toBe(1);
+    expect(tutorialAdvance(1, true, true)).toBe(2);
+    expect(tutorialAdvance(2, true, true)).toBe(2); // wind stays until Next/timer
+  });
+});
+
+describe('SingleTimer', () => {
+  it('keeps at most one pending timer; scheduling replaces the earlier one', () => {
+    vi.useFakeTimers();
+    const t = new SingleTimer((fn, ms) => setTimeout(fn, ms) as unknown as number, (id) => clearTimeout(id));
+    const a = vi.fn();
+    const b = vi.fn();
+    t.schedule(a, 2000);
+    t.schedule(b, 2000); // replaces a
+    vi.advanceTimersByTime(2000);
+    expect(a).not.toHaveBeenCalled();
+    expect(b).toHaveBeenCalledTimes(1);
+    t.cancel();
+    t.schedule(a, 2000);
+    t.cancel(); // dismissed
+    vi.advanceTimersByTime(4000);
+    expect(a).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+});
+
+describe('resetCampaignProgress', () => {
+  it('keeps wins, battles, tank class and paint; resets stage/scrap/ammo/stars', () => {
+    const c: CampaignSave = {
+      v: 2, stage: 9, scrap: 700, ammo: { missile: 5 }, done: false, wins: 7, battles: 12,
+      stars: { 1: 3, 2: 2 }, tankClass: 'heavy', paint: '#ffb454',
+    };
+    const r = resetCampaignProgress(c);
+    expect(r.wins).toBe(7);
+    expect(r.battles).toBe(12);
+    expect(r.tankClass).toBe('heavy');
+    expect(r.paint).toBe('#ffb454');
+    expect(r.stage).toBe(1);
+    expect(r.done).toBe(false);
+    expect(r.scrap).toBe(0);
+    expect(r.stars).toEqual({});
+    // ammo resets to the default loadout (missile 3), not the carried 5
+    expect(r.ammo.missile).toBe(3);
+  });
+});

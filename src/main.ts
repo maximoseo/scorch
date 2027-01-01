@@ -20,7 +20,8 @@ import {
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from './sim/weapons';
 import { TANK_CLASSES, TANK_CLASS_ORDER, classUnlocked, PAINTS, CALLSIGNS_EN, CALLSIGNS_HE, type TankClassId } from './sim/tanks';
 import { ARENAS, ARENA_ORDER, type ArenaId } from './sim/arenas';
-import { migrateCampaignSave, stageStars, type CampaignSave } from './sim/save';
+import { migrateCampaignSave, stageStars, resetCampaignProgress, type CampaignSave } from './sim/save';
+import { backAction, repeatOptions, tutorialAdvance, SingleTimer, type OverlayKind } from './platform/uiLogic';
 import { APP_VERSION, WHATS_NEW } from './version';
 import { checkForUpdate, nativeBridge, type VersionManifest } from './platform/updater';
 import { escapeHtml, pickUpdateNotes, canPresentUpdate } from './platform/updateFormat';
@@ -116,7 +117,12 @@ let activeMode: Mode = 'duel';
 let activeStage = 4;
 let activeAmmo: Partial<Record<WeaponId, number>> | undefined;
 let overlayEl: HTMLDivElement | null = null;
+let overlayKind: OverlayKind = 'none';
 let pendingUpdate: VersionManifest | null = null;
+let pendingWebVersion: string | null = null;
+const updateTimer = new SingleTimer((fn, ms) => window.setTimeout(fn, ms), (id) => window.clearTimeout(id));
+const webTimer = new SingleTimer((fn, ms) => window.setTimeout(fn, ms), (id) => window.clearTimeout(id));
+const tutorialTimer = new SingleTimer((fn, ms) => window.setTimeout(fn, ms), (id) => window.clearTimeout(id));
 let toastTimer: number | null = null;
 let slidersOpen = false;
 let tutorialStep = -1;
@@ -133,6 +139,7 @@ function overlayRoot(): HTMLDivElement {
 }
 function closeOverlay(): void {
   if (overlayEl) overlayEl.innerHTML = '';
+  overlayKind = 'none';
 }
 function overlayOpen(): boolean {
   return !!(overlayEl && overlayEl.isConnected && overlayEl.innerHTML.trim().length > 0);
@@ -351,6 +358,7 @@ function renderShop(): void {
 }
 
 function showTanks(): void {
+  overlayKind = 'tanks';
   const cards = TANK_CLASS_ORDER.map((c) => {
     const def = TANK_CLASSES[c];
     const unlocked = classUnlocked(c, campaign.wins);
@@ -400,6 +408,7 @@ function clearBattle(): void {
     resizeObs.disconnect();
     resizeObs = null;
   }
+  renderer?.dispose();
   renderer = null;
   refs = null;
   state = null;
@@ -407,6 +416,7 @@ function clearBattle(): void {
   paused = false;
   resultShown = false;
   tutorialStep = -1;
+  tutorialTimer.cancel();
   closeOverlay();
 }
 
@@ -416,6 +426,7 @@ function startBattle(opts: { mode: Mode; difficulty?: Difficulty; stage?: number
     resizeObs.disconnect();
     resizeObs = null;
   }
+  renderer?.dispose();
   renderer = null;
   refs = null;
   const seed = opts.seed ?? ((Math.random() * 0xffffffff) >>> 0);
@@ -490,6 +501,11 @@ function renderBattle(): void {
     </div>`;
 
   const canvas = document.getElementById('battle-canvas') as HTMLCanvasElement;
+  renderer?.dispose();
+  if (resizeObs) {
+    resizeObs.disconnect();
+    resizeObs = null;
+  }
   renderer = new Renderer(canvas);
   renderer.reset(state.seed, state.arena, state.tanks.map((t) => t.x));
   (window as unknown as { __scorchRenderer?: Renderer }).__scorchRenderer = renderer;
@@ -757,6 +773,7 @@ function showOverlay(html: string, center = false): void {
 
 function showWeapons(): void {
   if (!state || !canControl()) return;
+  overlayKind = 'weapons';
   const tank = currentTank(state);
   const cards = WEAPON_ORDER.map((w) => {
     const def = WEAPONS[w];
@@ -773,6 +790,7 @@ function showWeapons(): void {
 }
 
 function showPause(): void {
+  overlayKind = 'pause';
   showOverlay(`<div class="panel"><h2 style="text-align:center">${t('battle.paused')}</h2><div class="result-actions">
     <button class="btn btn-hot btn-block" data-action="resume">${t('battle.resume')}</button>
     <button class="btn btn-ghost btn-block" data-action="restart-battle">${t('battle.restart')}</button>
@@ -797,6 +815,7 @@ function settingsHTML(): string {
     </div>`;
 }
 function showSettings(): void {
+  overlayKind = 'settings';
   showOverlay(settingsHTML(), true);
   overlayRoot().querySelectorAll('[data-vol]').forEach((el) => {
     el.addEventListener('input', () => {
@@ -817,6 +836,7 @@ function showHowto(): void {
 
 function showResult(): void {
   if (!state) return;
+  overlayKind = 'result';
   const st = state;
   const player = st.tanks.find((tk) => tk.human && (st.mode !== 'hotseat' || tk.id === 0)) ?? st.tanks[0]!;
   const acc = player.shots > 0 ? Math.min(100, Math.round((player.hits / player.shots) * 100)) : 0;
@@ -913,6 +933,8 @@ const TUTORIAL_KEYS = ['tutorial.drive', 'tutorial.aim', 'tutorial.wind', 'tutor
 
 function showTutorialStep(): void {
   if (tutorialStep < 0 || tutorialStep >= TUTORIAL_KEYS.length) return;
+  overlayKind = 'tutorial';
+  if (tutorialStep === 2) tutorialTimer.schedule(() => { if (tutorialStep === 2) { tutorialStep = 3; showTutorialStep(); } }, 2200);
   showOverlay(`
     <div class="panel tutorial-card">
       <div class="tutorial-step"><bdi dir="ltr">${tutorialStep + 1}/${TUTORIAL_KEYS.length}</bdi></div>
@@ -926,10 +948,12 @@ function showTutorialStep(): void {
 
 function advanceTutorial(): void {
   if (tutorialStep < 0) return;
-  if (tutorialStep === 0 && tutorialDrove) tutorialStep = 1;
-  else if (tutorialStep === 1 && tutorialAimed) tutorialStep = 2;
-  else if (tutorialStep === 2) tutorialStep = 3;
-  showTutorialStep();
+  // the wind card (step 2) never advances on a finger move — only Next or its timer
+  const next = tutorialAdvance(tutorialStep, tutorialDrove, tutorialAimed);
+  if (next !== tutorialStep) {
+    tutorialStep = next;
+    showTutorialStep();
+  }
 }
 
 function finishTutorial(): void {
@@ -994,7 +1018,9 @@ function handleAction(action: string, el: HTMLElement): void {
       synth.enabled = settings.sound;
       saveSettings();
       if (settings.sound) synth.click();
-      rerender();
+      // in battle just swap the icon — rebuilding the scene leaks WebGL contexts
+      if (screen === 'battle') syncBattleUi(true);
+      else rerender();
       break;
     case 'toggle-sound':
       settings.sound = !settings.sound;
@@ -1080,14 +1106,20 @@ function handleAction(action: string, el: HTMLElement): void {
       break;
     case 'open-hotseat':
       synth.click();
+      overlayKind = 'hotseat';
       showOverlay(`<div class="panel"><div class="sheet-head"><h2>${t('menu.hotseat')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('common.close')}</button></div>
         <p class="panel-sub">${t('menu.hotseat.desc')}</p>
         <div class="field-label">${t('mode.players')}</div>
-        <div class="chips">${[2, 3, 4].map((n) => `<button class="chip ${hotseatPlayers === n ? 'active' : ''}" data-action="hotseat-go" data-n="${n}">${n}</button>`).join('')}</div>
-        <div style="height:14px"></div><button class="btn btn-hot btn-block" data-action="hotseat-go" data-n="${hotseatPlayers}">${t('menu.start')}</button></div>`, true);
+        <div class="chips">${[2, 3, 4].map((n) => `<button class="chip ${hotseatPlayers === n ? 'active' : ''}" data-action="hotseat-pick" data-n="${n}">${n}</button>`).join('')}</div>
+        <div style="height:14px"></div><button class="btn btn-hot btn-block" data-action="hotseat-start">${t('menu.start')}</button></div>`, true);
       break;
-    case 'hotseat-go':
+    case 'hotseat-pick':
+      // tapping a number only selects; the Start button begins the battle
       hotseatPlayers = Number(el.dataset.n) || 2;
+      synth.click();
+      handleAction('open-hotseat', app);
+      break;
+    case 'hotseat-start':
       synth.click();
       startBattle({ mode: 'hotseat', stage: 4, arena: quickArena, hotseatPlayers });
       break;
@@ -1144,7 +1176,8 @@ function handleAction(action: string, el: HTMLElement): void {
       renderCampaign();
       break;
     case 'camp-restart':
-      campaign = migrateCampaignSave(null);
+      // restart the campaign but keep wins, unlocked tanks and paint
+      campaign = resetCampaignProgress(campaign);
       saveCampaign();
       synth.click();
       renderCampaign();
@@ -1193,7 +1226,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'restart-battle':
       paused = false;
       synth.click();
-      startBattle({ mode: activeMode, difficulty: quickDiff, stage: activeStage, ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo, arena: state?.arena, hotseatPlayers });
+      startBattle({ ...(state ? repeatOptions(state) : { mode: activeMode, difficulty: quickDiff, stage: activeStage, arena: quickArena, hotseatPlayers }), ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo });
       break;
     case 'quit-menu':
       paused = false;
@@ -1256,7 +1289,7 @@ function handleAction(action: string, el: HTMLElement): void {
       break;
     case 'result-rematch':
       synth.click();
-      startBattle({ mode: activeMode, difficulty: quickDiff, stage: activeStage, ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo, arena: state?.arena, hotseatPlayers });
+      startBattle({ ...(state ? repeatOptions(state) : { mode: activeMode, difficulty: quickDiff, stage: activeStage, arena: quickArena, hotseatPlayers }), ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo });
       break;
     case 'result-next':
       synth.click();
@@ -1292,6 +1325,12 @@ function handleAction(action: string, el: HTMLElement): void {
       break;
     }
     case 'update-later':
+      // dismiss for now: clear the pending offer and any retry timer so it does
+      // not pop back up; the next real check (10 min / foreground) may offer again
+      pendingUpdate = null;
+      pendingWebVersion = null;
+      updateTimer.cancel();
+      webTimer.cancel();
       closeOverlay();
       if (paused) showPause(); // return to the pause window, don't freeze
       break;
@@ -1558,6 +1597,7 @@ function showToast(message: string): void {
 /* --------------------------------------------------------------- updates */
 
 function showUpdateDialog(m: VersionManifest): void {
+  overlayKind = 'update';
   const notes = pickUpdateNotes(m, settings.lang)
     .slice(0, 12)
     .map((line) => `<li><span class="num">✦</span><span>${escapeHtml(line)}</span></li>`)
@@ -1588,21 +1628,23 @@ function showUpdateError(reason: string): void {
     </div>`, true);
 }
 
-/** Show a pending update only when no other window is open and no shell is flying. */
+/** Show a pending update only when no other window is open and no shell is
+ *  flying. One retry timer at most; "Later" clears the pending update. */
 function presentUpdate(): void {
   if (!pendingUpdate) return;
   const flying = !!state && state.phase === 'flying';
   if (!canPresentUpdate({ overlayOpen: overlayOpen(), paused, resultShown, flying })) {
-    window.setTimeout(presentUpdate, 2000);
+    updateTimer.schedule(presentUpdate, 2000);
     return;
   }
+  updateTimer.cancel();
   showUpdateDialog(pendingUpdate);
 }
 
 function checkNativeUpdate(): void {
   if (!nativeBridge()) return;
   if (state && state.phase === 'flying') {
-    window.setTimeout(checkNativeUpdate, 1500);
+    updateTimer.schedule(checkNativeUpdate, 1500);
     return;
   }
   void checkForUpdate().then((res) => {
@@ -1613,31 +1655,40 @@ function checkNativeUpdate(): void {
   });
 }
 
+function presentWebUpdate(): void {
+  if (!pendingWebVersion) return;
+  const flying = !!state && state.phase === 'flying';
+  if (!canPresentUpdate({ overlayOpen: overlayOpen(), paused, resultShown, flying })) {
+    webTimer.schedule(presentWebUpdate, 5000);
+    return;
+  }
+  webTimer.cancel();
+  overlayKind = 'update';
+  showOverlay(`
+    <div class="panel">
+      <div class="sheet-head"><h2>${t('update.webReload')}</h2><span class="pill amber"><bdi dir="ltr">v${escapeHtml(pendingWebVersion)}</bdi></span></div>
+      <div class="result-actions">
+        <button class="btn btn-hot btn-block" data-action="web-reload">${t('update.reload')}</button>
+        <button class="btn btn-ghost btn-block" data-action="update-later">${t('update.later')}</button>
+      </div>
+    </div>`, true);
+}
+
 function checkWebUpdate(): void {
   if (nativeBridge()) return;
   fetch(`${import.meta.env.BASE_URL}version.json`, { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null))
     .then((m: { version?: string } | null) => {
       if (m && typeof m.version === 'string' && m.version !== APP_VERSION) {
-        const flying = !!state && state.phase === 'flying';
-        if (!canPresentUpdate({ overlayOpen: overlayOpen(), paused, resultShown, flying })) {
-          window.setTimeout(checkWebUpdate, 5000);
-          return;
-        }
-        showOverlay(`
-          <div class="panel">
-            <div class="sheet-head"><h2>${t('update.webReload')}</h2><span class="pill amber"><bdi dir="ltr">v${escapeHtml(m.version)}</bdi></span></div>
-            <div class="result-actions">
-              <button class="btn btn-hot btn-block" data-action="web-reload">${t('update.reload')}</button>
-              <button class="btn btn-ghost btn-block" data-action="close-overlay">${t('update.later')}</button>
-            </div>
-          </div>`, true);
+        pendingWebVersion = m.version;
+        presentWebUpdate();
       }
     })
     .catch(() => {});
 }
 
 function showWhatsNew(): void {
+  overlayKind = 'whatsnew';
   const items = WHATS_NEW[settings.lang].map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`).join('');
   showOverlay(`
     <div class="panel">
@@ -1652,23 +1703,37 @@ function showWhatsNew(): void {
 
 const winHooks = window as unknown as { __scorchBack?: () => boolean; __scorchBackground?: () => void };
 winHooks.__scorchBack = () => {
-  if (screen === 'battle') {
-    if (overlayOpen()) {
-      const hasResume = !!overlayEl!.querySelector('[data-action="resume"]');
-      if (paused && hasResume) handleAction('resume', app);
-      else handleAction('close-overlay', app);
-    } else if (!paused && !resultShown) handleAction('battle-pause', app);
-    return true;
+  const action = backAction({ screen, overlay: overlayKind, paused, resultShown });
+  switch (action) {
+    case 'none':
+      return false;
+    case 'quit-menu':
+      handleAction('quit-menu', app);
+      return true;
+    case 'resume':
+      handleAction('resume', app);
+      return true;
+    case 'show-pause':
+      showPause();
+      return true;
+    case 'tutorial-skip':
+      handleAction('tutorial-skip', app);
+      return true;
+    case 'update-later':
+      handleAction('update-later', app);
+      return true;
+    case 'battle-pause':
+      handleAction('battle-pause', app);
+      return true;
+    case 'menu-main':
+      renderMenu();
+      return true;
+    case 'close-overlay':
+      closeOverlay();
+      return true;
+    default:
+      return false;
   }
-  if (overlayOpen()) {
-    closeOverlay();
-    return true;
-  }
-  if (screen !== 'menu') {
-    renderMenu();
-    return true;
-  }
-  return false;
 };
 winHooks.__scorchBackground = () => {
   synth.suspend();

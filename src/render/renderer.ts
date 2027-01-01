@@ -687,7 +687,7 @@ export class Renderer {
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.camera = new THREE.PerspectiveCamera(38, 1, 1, 5000);
     this.scene.add(this.camera);
     this.scene.fog = new THREE.FogExp2('#c96a4a', 0.00035);
@@ -1933,7 +1933,25 @@ export class Renderer {
   }
 
   dispose(): void {
+    // release every geometry/material/texture so repeated battles do not leak
+    // WebGL contexts (the browser drops them after ~16 and the picture goes black)
+    this.scene.traverse((o) => {
+      const mesh = o as THREE.Mesh;
+      if (mesh.geometry) mesh.geometry.dispose();
+      const mat = (mesh as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+      if (mat) {
+        for (const m of Array.isArray(mat) ? mat : [mat]) {
+          for (const key of Object.keys(m) as Array<keyof THREE.Material>) {
+            const val = (m as unknown as Record<string, unknown>)[key as string];
+            if (val && (val as THREE.Texture).isTexture) (val as THREE.Texture).dispose();
+          }
+          m.dispose();
+        }
+      }
+    });
+    this.tread.dispose();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
   }
 }
 

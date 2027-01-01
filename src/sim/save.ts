@@ -67,6 +67,19 @@ export function migrateCampaignSave(raw: unknown): CampaignSave {
   };
 }
 
+/** Restart the campaign without deleting the player: keep wins, battles, the
+ *  unlocked tank class and paint; reset only stage/done/scrap/ammo/stars. */
+export function resetCampaignProgress(c: CampaignSave): CampaignSave {
+  return {
+    ...c,
+    stage: 1,
+    done: false,
+    scrap: 0,
+    ammo: { ...DEFAULT_CAMPAIGN.ammo },
+    stars: {},
+  };
+}
+
 /** Stars for a cleared stage: 1 for the win, +1 healthy, +1 sharp shooting. */
 export function stageStars(hpPct: number, accuracy: number, turnLimit: number | null, turns: number): number {
   let s = 1;

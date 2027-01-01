@@ -9,6 +9,11 @@ import { WEAPONS, type WeaponId } from '../sim/weapons';
 
 /** World y grows downward; three.js y grows up. */
 const Y = (wy: number): number => -wy;
+// The cutaway continues beyond both playable edges on wide or zoomed-out
+// screens. Two extra columns repeat the endpoint heights without changing physics.
+const SAMPLES = Math.floor(WORLD.w / WORLD.step) + 1;
+const sampleIndex = (i: number) => Math.max(0, Math.min(SAMPLES - 1, i - 1));
+const columnX = (i: number) => i === 0 ? -4096 : i === SAMPLES + 1 ? WORLD.w + 4096 : (i - 1) * WORLD.step;
 const TAN_HALF = Math.tan((38 * Math.PI) / 180 / 2);
 
 function hex(c: string): THREE.Color {
@@ -1147,9 +1152,9 @@ export class Renderer {
     if (this.terrainMesh) this.scene.remove(this.terrainMesh);
     if (this.terrainTop) this.scene.remove(this.terrainTop);
     if (this.rim) this.scene.remove(this.rim);
-    const cols = Math.floor(WORLD.w / WORLD.step) + 1;
-    this.origH = new Float32Array(cols);
-    this.surface = new Float32Array(cols);
+    const cols = SAMPLES + 2;
+    this.origH = new Float32Array(SAMPLES);
+    this.surface = new Float32Array(SAMPLES);
     const rows = 8;
     const pos = new Float32Array(cols * rows * 3);
     const col = new Float32Array(cols * rows * 3);
@@ -1157,7 +1162,7 @@ export class Renderer {
     for (let i = 0; i < cols; i++) {
       for (let r = 0; r < rows; r++) {
         const v = (i * rows + r) * 3;
-        pos[v] = i * WORLD.step;
+        pos[v] = columnX(i);
         pos[v + 2] = 0;
       }
     }
@@ -1222,7 +1227,7 @@ export class Renderer {
     }
     this.detail.add(this.stones);
     // thin strata lines
-    const cols = Math.floor(WORLD.w / WORLD.step) + 1;
+    const cols = SAMPLES + 2;
     for (const offset of [45, 95, 170]) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cols * 3), 3));
@@ -1279,10 +1284,13 @@ export class Renderer {
       }
       this.stones.instanceMatrix.needsUpdate = true;
     }
-    const cols = Math.floor(WORLD.w / WORLD.step) + 1;
+    const cols = SAMPLES + 2;
     for (const { line, offset } of this.strataLines) {
       const pos = line.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < cols; i++) pos.setXYZ(i, i * WORLD.step, Y(Math.max(this.origH[i]! + offset, t.h[i]! + 2)), 0.8);
+      for (let i = 0; i < cols; i++) {
+        const j = sampleIndex(i);
+        pos.setXYZ(i, columnX(i), Y(Math.max(this.origH[j]! + offset, t.h[j]! + 2)), 0.8);
+      }
       pos.needsUpdate = true;
     }
     for (const child of this.detail.children) {
@@ -1320,17 +1328,18 @@ export class Renderer {
     const depths = [0, 18, 18, 70, 70, 180, 420, 2200];
     const band = [0, 0, 1, 1, 2, 2, 2, 2];
     for (let i = 0; i < cols; i++) {
-      const x = i * WORLD.step;
-      const surf = t.h[i]!;
-      this.origH[i] = this.origH[i] || surf;
-      const carved = surf > this.origH[i]! + 3;
+      const j = sampleIndex(i);
+      const x = columnX(i);
+      const surf = t.h[j]!;
+      this.origH[j] = this.origH[j] || surf;
+      const carved = surf > this.origH[j]! + 3;
       for (let r = 0; r < rows; r++) {
         const v = (i * rows + r) * 3;
         // Excavate the original strata. Extruding a full topsoil band under
         // each circular notch produced a dark round lobe below the tracks.
         const freshEdge = surf + 2;
         const depth = carved && r > 0
-          ? Math.max(freshEdge, this.origH[i]! + depths[r]!)
+          ? Math.max(freshEdge, this.origH[j]! + depths[r]!)
           : surf + depths[r]!;
         const wy = Math.min(WORLD.h + 1200, depth);
         pos[v] = x;
@@ -1349,8 +1358,8 @@ export class Renderer {
 
     const topPos = this.terrainTop.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < cols; i++) {
-      const x = i * WORLD.step;
-      const sy = Y(t.h[i]!);
+      const x = columnX(i);
+      const sy = Y(t.h[sampleIndex(i)]!);
       topPos.setXYZ(i * 2, x, sy, 0);
       topPos.setXYZ(i * 2 + 1, x, sy, -70);
     }
@@ -1359,7 +1368,7 @@ export class Renderer {
     (this.terrainTop.material as THREE.MeshStandardMaterial).color.set(carvedTopColor(t, this.origH, a.strata[0], a.strata[3]));
 
     const rimPos = this.rim.geometry.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < cols; i++) rimPos.setXYZ(i, i * WORLD.step, Y(t.h[i]!), 1);
+    for (let i = 0; i < cols; i++) rimPos.setXYZ(i, columnX(i), Y(t.h[sampleIndex(i)]!), 1);
     rimPos.needsUpdate = true;
 
     this.updateDetail(state);
@@ -1482,6 +1491,7 @@ export class Renderer {
     for (const ev of events) {
       switch (ev.type) {
         case 'fire': {
+          this.resetView();
           const def = WEAPONS[ev.weapon];
           this.muzzle(ev.x, ev.y, def.color);
           const v = this.tankViews.get(ev.owner);
@@ -1658,8 +1668,8 @@ export class Renderer {
   /* ------------------------------------------------------------ camera */
 
   pan(dx: number, dy: number): void {
-    this.userPanX += dx / this.scale;
-    this.userPanY += dy / this.scale;
+    this.userPanX = Math.max(-WORLD.w, Math.min(WORLD.w, this.userPanX + dx / this.scale));
+    this.userPanY = Math.max(-WORLD.h, Math.min(WORLD.h, this.userPanY + dy / this.scale));
   }
 
   zoom(factor: number): void {
@@ -1784,8 +1794,10 @@ export class Renderer {
     this.scale += (targetScale - this.scale) * k;
     const viewH = this.cssH / this.scale;
     const ty = centerY - (midY - this.cssH / 2) / this.scale;
-    this.fx += (tx + this.userPanX - this.fx) * k;
-    this.fy += (ty + this.userPanY - this.fy) * k;
+    const cx = Math.max(0, Math.min(WORLD.w, tx + this.userPanX));
+    const cy = ty + this.userPanY;
+    this.fx += (cx - this.fx) * k;
+    this.fy += (cy - this.fy) * k;
     const dist = viewH / (2 * TAN_HALF);
     const shakeX = this.shake ? (Math.random() - 0.5) * this.shake * 1.4 : 0;
     const shakeY = this.shake ? (Math.random() - 0.5) * this.shake * 1.1 : 0;

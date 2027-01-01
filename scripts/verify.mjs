@@ -98,7 +98,7 @@ async function play(width, height, lang) {
     await click('fire');
     await page.waitForSelector('.result-title');
     assert.equal(await page.locator('.result-title').innerText(),lang==='he'?'ניצחון!':'Victory!');
-    if (phone) await pic('win-screen');
+    await pic(phone ? 'win-screen' : 'win-'+tag);
     await back();
     await page.waitForSelector('[data-action="open-quick"]');
 

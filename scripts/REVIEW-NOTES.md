@@ -108,9 +108,9 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
   device GPU; 60 fps on a mid-range Android is engineered for (low-poly ~2k tris/tank,
   one shadow light, capped particles, auto quality tiers) but not proven on hardware.
 - No emulator on the task's own ports was free, so the debug APK was built and
-  inspected (package `com.maximoseo.scorch`, versionCode 1, ~4.6 MB, web assets +
+  inspected (package `com.maximoseo.scorch`, versionCode 1, 4.98 MB, web assets +
   GLBs bundled) but not installed/launched on a device.
 - Desert ridges are deliberately cool/low-contrast against a warm dusk sky, so they
   read softer than the tanks; snow/canyon ridges separate more clearly.
 - With class armour and the Engineer's spare shield, 220 fixed-seed battles
-  averaged 13.5 turns. The longest took 27 turns. Every weapon was used.
+  averaged 13.4 turns. The longest took 27 turns. Every weapon was used.

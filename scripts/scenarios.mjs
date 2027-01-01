@@ -44,18 +44,19 @@ export function exchange(arena, mode='hotseat', weapon='baby') {
   }
   throw Error('No exchange in '+arena);
 }
-// Play through the first shot with P1 on their last six HP, and return the
+// Play through the first shot with P1 on their last three HP, and return the
 // exact score that the result card should show after P2's answering shot.
 export function hotseatFinish() {
   const { save, shots } = exchange('desert');
   const s = sim.deserializeBattle(save);
-  s.tanks[0].hp = 6;
+  s.tanks[0].hp = 3;
   sim.fireWeapon(s,shots[0]);
   while (s.phase==='flying'||s.phase==='between') sim.update(s,1/120);
   const turn = structuredClone(sim.serializeBattle(s));
   sim.fireWeapon(s,shots[1]);
   while (s.phase==='flying'||s.phase==='between') sim.update(s,1/120);
   if (s.winner!=='p2') throw Error('Expected P2 to win');
+  if (s.tanks[0].damage===s.tanks[1].damage) throw Error('Scores must distinguish P1 from P2');
   return { turn, shot:shots[1], score:s.tanks[1] };
 }
 

@@ -47,7 +47,7 @@ try {
           await page.evaluate(()=>{
             const r=window.__scorchRenderer;
             r.resize();
-            r.lastTurn=-1; // snap camera to resized viewport at the same simulation tick
+            r.resized=true; // reframe the same simulation tick after changing viewport
             window.tick(0);
           });
           await page.screenshot({path:AFTER+'/'+arena+'-'+lang+'-'+width+'x'+height+'-'+name+'.png'});
@@ -64,7 +64,7 @@ try {
           window.tick();
           if(until==='flight' && r.projViews.size && i>=8 ||
              until==='explosion' && r.impactZoom>0 ||
-             until==='crater' && r.lastTurn===2 && !r.impactZoom ||
+             until==='crater' && r.lastTurn===2 && !r.impactZoom && !r.intro ||
              until==='end' && document.querySelector('.result-title')) {
             r.renderer.render=draw;
             window.tick();
@@ -76,7 +76,9 @@ try {
       const fire=()=>page.evaluate(()=>document.querySelector('[data-action="fire"]').click());
       await aim(page,shots[0]);
       await page.evaluate(()=>{for(let i=0;i<6;i++)window.tick()});
+      await page.evaluate(()=>window.__scorchRenderer.aimWide(true));
       await capture('aim');
+      await page.evaluate(()=>window.__scorchRenderer.aimWide(false));
       await fire();
       for (const name of ['flight','explosion','crater']) {
         await advance(name);

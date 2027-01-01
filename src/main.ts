@@ -1,3 +1,5 @@
+import { WORLD } from './sim/terrain';
+import { clearAngle } from './sim/contact';
 import './style.css';
 import { Synth, vibrate } from './audio';
 import { translate, type Lang } from './i18n';
@@ -180,9 +182,11 @@ function weaponIcon(id: WeaponId): string {
   const wrap = (inner: string) =>
     `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
   switch (id) {
-    case 'baby':
     case 'missile':
+      return wrap('<path d="M6 14L16 4l5-1-1 5-10 10zM7 11H3l3 3m7 3v4l-3-3M3 21l3-3"/>');
     case 'heavy':
+      return wrap('<path d="M4 13L14 3h7v7L11 20z" fill="currentColor"/><path d="M3 21l3-3"/>');
+    case 'baby':
       return wrap(`<circle cx="15" cy="9" r="3" fill="currentColor" stroke="none"/><path d="M9 15l-5 5M12 12L7 17"/>`);
     case 'napalm':
       return wrap(`<path d="M12 3c2 4 5 5 5 9a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3 0-6 1-8z" fill="currentColor" stroke="none"/>`);
@@ -399,6 +403,7 @@ interface BattleRefs {
   turnPill: HTMLElement;
   windChip: HTMLElement;
   strip: HTMLElement;
+  map: CanvasRenderingContext2D;
   fuelBars: HTMLElement[];
   sliders: HTMLElement;
   angle: HTMLInputElement;
@@ -480,7 +485,13 @@ function renderBattle(): void {
           <div class="hud-center"><span class="turn-pill"></span><span class="wind-chip" data-wind>${ICON_WIND}<bdi dir="ltr"><b></b></bdi><small>${t('battle.wind')}</small></span></div>
           <button class="icon-btn" data-action="sound-toggle" aria-label="sound"></button>
         </div>
-        <div class="tanks-strip"></div>
+        <div class="range-row">
+          <div class="tanks-strip"></div>
+          <button class="battle-map" data-action="map" aria-label="${t('battle.overview')}" aria-pressed="false">
+            <canvas width="360" height="84" aria-hidden="true"></canvas>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 4H4v5M15 4h5v5M4 15v5h5M20 15v5h-5"/></svg>
+          </button>
+        </div>
         <div class="drag-hint">${t('battle.dragHint')}</div>
       </div>
       <div class="controls">
@@ -544,6 +555,7 @@ function renderBattle(): void {
     weaponBtn: app.querySelector('.weapon-btn') as HTMLButtonElement,
     turnPill: app.querySelector('.turn-pill') as HTMLElement,
     windChip: app.querySelector('[data-wind]') as HTMLElement,
+    map: app.querySelector<HTMLCanvasElement>('.battle-map canvas')!.getContext('2d')!,
     strip: app.querySelector('.tanks-strip') as HTMLElement,
     fuelBars: Array.from(app.querySelectorAll('.fuel-mini i')) as HTMLElement[],
     sliders: app.querySelector('.sliders') as HTMLElement,
@@ -600,7 +612,7 @@ function setupPointerInput(canvas: HTMLCanvasElement): void {
   let mode: 'aim' | 'pan' | 'pinch' | null = null;
   let pinchDist = 0;
   let lastTap = 0;
-  let moved = 0;
+  let moved = 0, originX = 0, originY = 0;
 
   const dist = () => {
     const [a, b] = [...pointers.values()];
@@ -613,8 +625,12 @@ function setupPointerInput(canvas: HTMLCanvasElement): void {
     moved = 0;
     if (pointers.size === 2) {
       mode = 'pinch';
+      renderer?.aimWide(false);
+      if (refs) refs.finger.hidden = true;
       pinchDist = dist();
     } else if (pointers.size === 1) {
+      originX=e.clientX;
+      originY=e.clientY;
       const now = performance.now();
       if (now - lastTap < 300) {
         renderer?.resetView();
@@ -643,31 +659,36 @@ function setupPointerInput(canvas: HTMLCanvasElement): void {
       renderer?.pan(dx, dy);
     } else if (mode === 'aim' && canControl() && state && renderer) {
       const tk = currentTank(state);
-      const w = renderer.screenToWorld(e.clientX, e.clientY);
-      const ddx = w.x - tk.x;
-      const ddy = tk.y - 22 - w.y;
-      tk.facing = ddx >= 0 ? 1 : -1;
-      tk.angle = Math.max(0, Math.min(90, Math.round((Math.atan2(Math.max(0, ddy), Math.abs(ddx)) * 180) / Math.PI)));
-      tk.power = Math.max(10, Math.min(100, Math.round(Math.hypot(ddx, ddy) / 4)));
+      // Screen-space vector from the first contact. Camera zoom cannot
+      // move the aim point, and either thumb can start anywhere on the field.
+      if (moved < 5) return;
+      renderer.aimWide(true);
+      const ddx = e.clientX - originX;
+      const ddy = originY - e.clientY;
+      if (Math.abs(ddx)>4) tk.facing = ddx >= 0 ? 1 : -1;
+      const elevation = Math.round(Math.atan2(Math.max(0,ddy),Math.abs(ddx))*180/Math.PI);
+      tk.angle = clearAngle(tk,state.terrain,elevation);
+      const span = Math.min(220,innerWidth*0.41,innerHeight*0.38);
+      tk.power = Math.max(10,Math.min(100,Math.round(100*Math.hypot(ddx,ddy)/span)));
       tutorialAimed = true;
       const f = refs!.finger;
       f.hidden = false;
-      f.style.left = `${e.clientX}px`;
-      f.style.top = `${e.clientY - 48}px`;
+      f.style.left = `${Math.max(62,Math.min(innerWidth-62,e.clientX))}px`;
+      f.style.top = `${Math.max(4,e.clientY - 56)}px`;
       f.innerHTML = `<bdi dir="ltr">${tk.angle}° · ${tk.power}</bdi>`;
-      lastTurnKey = '';
-      syncBattleUi(true);
+      syncAim(tk);
       advanceTutorial();
     }
   });
 
   const end = (e: PointerEvent) => {
     pointers.delete(e.pointerId);
+    renderer?.aimWide(false);
     if (pointers.size === 0) {
       if (mode === 'aim' && refs) refs.finger.hidden = true;
       mode = null;
     } else if (pointers.size === 1) {
-      mode = canControl() ? 'aim' : 'pan';
+      mode = 'pan';
       pinchDist = 0;
     }
   };
@@ -702,9 +723,23 @@ function syncRange(el: HTMLInputElement, value: number): void {
   el.style.setProperty('--fill', (100 * (value - min) / (Number(el.max) - min)) + '%');
 }
 
+function syncAim(tank:Tank): void {
+  if (!refs) return;
+  syncRange(refs.angle, tank.angle);
+  syncRange(refs.power, tank.power);
+  refs.angleVal.textContent = `${tank.angle}°`;
+  refs.powerVal.textContent = String(tank.power);
+
+}
+
 function syncBattleUi(force = false): void {
   if (!state || !refs) return;
   const st = state;
+  const cur = currentTank(st);
+  if (st.phase === 'aim') {
+    const safe = clearAngle(cur,st.terrain,cur.angle);
+    if (cur.angle !== safe) {cur.angle = safe; syncAim(cur);}
+  }
   const key = turnKey(st);
   if (!force && key === lastTurnKey) {
     syncFuel();
@@ -750,14 +785,10 @@ function syncBattleUi(force = false): void {
   refs.power.disabled = !editable;
   app.querySelectorAll('.fine-btn').forEach((b) => ((b as HTMLButtonElement).disabled = !editable));
 
-  syncRange(refs.angle, tank.angle);
-  syncRange(refs.power, tank.power);
-  refs.angleVal.textContent = `${tank.angle}°`;
-  refs.powerVal.textContent = String(tank.power);
-
+  syncAim(tank);
   const wdef = WEAPONS[tank.weapon];
   const wname = settings.lang === 'he' ? wdef.he : wdef.en;
-  const ammoTxt = wdef.ammo === null ? '∞' : tank.weapon === 'shield' || tank.weapon === 'emp' ? '⚡' : String(tank.ammo[tank.weapon] ?? 0);
+  const ammoTxt = wdef.ammo === null ? '∞' : String(tank.ammo[tank.weapon] ?? 0);
   refs.weaponBtn.innerHTML = `
     <span class="weapon-dot" style="--wc:${wdef.color}">${weaponIcon(tank.weapon)}</span>
     <span class="weapon-meta"><strong>${wname}</strong><small>${t('battle.weapon')}</small></span>
@@ -818,6 +849,29 @@ function showOverlay(kind: Exclude<OverlayKind, 'none'>, html: string, center = 
   overlayRoot().innerHTML = `<div class="overlay ${kind === 'tutorial' ? 'coach' : ''} ${center ? 'center' : ''}" data-overlay="1">${html}</div>`;
 }
 
+// Tiny trajectory diagrams describe the payload without a second tap.
+function weaponDiagram(id: WeaponId): string {
+  const def = WEAPONS[id];
+  const paths: Partial<Record<WeaponId,string>> = {
+    roller:'M2 21Q19 -4 34 17L49 21L65 17',
+    bouncer:'M2 21Q14 -11 29 21Q39 2 49 21Q56 12 64 21',
+    mirv:'M2 21Q14 6 30 6Q38 6 45 21M30 6Q45 6 55 21M30 6Q55 6 66 21',
+    funky:'M2 21Q13 -9 35 17Q43 2 54 21M35 17Q25 6 21 21',
+    drill:'M2 19Q15 -9 37 13M37 13L31 25M37 13V25M37 13L44 25',
+    digger:'M2 19Q24 -13 44 13V26',
+    napalm:'M2 18Q18 -5 35 16L49 23L63 24M45 20l3-8 4 9 5-5 3 7',
+    dirt:'M2 20Q19 -9 38 18M27 22Q43 1 59 22',
+    shield:'M10 22A22 19 0 0 1 54 22M24 22h17',
+    airstrike:'M12 2l3 19M26 2l3 19M40 2l3 19M54 2l3 19',
+    emp:'M2 14h14l5-11 8 20 7-16 6 7h22',
+    homing:'M2 20Q14 -7 31 12T58 14l-6-3m6 3-4 5',
+  };
+  return `<svg aria-hidden="true" width="62" height="26" viewBox="0 0 68 28" fill="none" stroke="${def.color}" stroke-width="2" stroke-linecap="round">
+    <path opacity=".35" d="M1 22H66"/><path d="${paths[id] ?? 'M2 21Q26 -11 51 21'}"/>
+    ${paths[id] ? '' : `<circle cx="51" cy="20" r="${Math.min(9,def.radius/12)}"/>`}
+  </svg>`;
+}
+
 function showWeapons(): void {
   if (!state || !canFire()) return;
   const tank = currentTank(state);
@@ -828,7 +882,7 @@ function showWeapons(): void {
     const name = settings.lang === 'he' ? def.he : def.en;
     const desc = settings.lang === 'he' ? def.descHe : def.descEn;
     return `<button class="weapon-card ${tank.weapon === w ? 'active' : ''}" data-action="weapon-pick" data-weapon="${w}" ${empty ? 'disabled' : ''}>
-      <div class="wc-top"><span class="weapon-dot" style="--wc:${def.color}">${weaponIcon(w)}</span><span class="wc-ammo"><bdi dir="ltr">${empty ? t('weapon.empty') : owned}</bdi></span></div>
+      <div class="wc-top"><span class="weapon-dot" style="--wc:${def.color}">${weaponIcon(w)}</span>${weaponDiagram(w)}<span class="wc-ammo"><bdi dir="ltr">${empty ? t('weapon.empty') : owned}</bdi></span></div>
       <div class="wc-name">${name}</div><div class="wc-bar" style="--wc:${def.color}"></div><div class="wc-desc">${desc}</div>
     </button>`;
   }).join('');
@@ -1342,6 +1396,10 @@ function handleAction(action: string, el: HTMLElement): void {
       syncBattleUi(true);
       break;
     }
+    case 'map':
+      el.setAttribute('aria-pressed',String(renderer?.toggleMap()));
+      synth.click();
+      break;
     case 'facing':
       if (!state || !canControl()) break;
       currentTank(state).facing = currentTank(state).facing === 1 ? -1 : 1;
@@ -1544,6 +1602,7 @@ window.addEventListener('resize', () => renderer?.resize());
 let lastTs = 0;
 let timeScale = 1;
 let slowmoLeft = 0;
+let approach: GameState['projectile'] = null;
 const reduceMotionMQ = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 function triggerSlowmo(seconds: number): void {
@@ -1559,6 +1618,13 @@ function skipCinematic(): void {
 function frame(ts: number): void {
   const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0;
   lastTs = ts;
+  const incoming = state?.projectile;
+  if (state && incoming && incoming !== approach && !battlePaused() && incoming.vy>0 &&
+      state.tanks.some(t => t.alive && t.id!==incoming.owner &&
+        Math.hypot(incoming.x+incoming.vx*0.11-t.x,incoming.y+incoming.vy*0.11-t.y+14)<30)) {
+    approach = incoming;
+    triggerSlowmo(0.17);
+  }
   if (slowmoLeft > 0) {
     slowmoLeft -= dt;
     timeScale = 0.28;
@@ -1585,6 +1651,10 @@ function frame(ts: number): void {
       nameFor,
     });
     updateFoeIndicator();
+    if (refs && (ts >= mapDue || ts < mapDue-100)) {
+      drawMap(refs.map,state);
+      mapDue=ts+80;
+    }
     if (state.phase === 'over' && state.winner && !resultShown) {
       resultShown = true;
       showResult();
@@ -1593,6 +1663,35 @@ function frame(ts: number): void {
     }
   }
   requestAnimationFrame(frame);
+}
+
+let mapDue = 0;
+function drawMap(c:CanvasRenderingContext2D, st:GameState): void {
+  c.clearRect(0,0,360,84);
+  const x=(v:number)=>8+v*344/WORLD.w;
+  const y=(v:number)=>14+v*0.1;
+  c.beginPath();
+  c.moveTo(8,84);
+  for (let i=0;i<st.terrain.cols;i+=3) c.lineTo(x(i*WORLD.step),y(st.terrain.y(i*WORLD.step)));
+  c.lineTo(352,84);
+  c.fillStyle='#eeb47b50';
+  c.fill();
+  c.strokeStyle='#ffdaa1';
+  c.lineWidth=2;
+  c.stroke();
+  for(const t of st.tanks) if(t.alive) {
+    c.fillStyle=t.paint;
+    c.strokeStyle=t===currentTank(st)?'#fff':'#141120';
+    c.lineWidth=3;
+    c.beginPath();
+    c.ellipse(x(t.x),y(t.y)-11,13,8,0,0,2*Math.PI);
+    c.fill();
+    c.stroke();
+  }
+  if(st.projectile) {
+    c.fillStyle='#fff';
+    c.fillRect(x(st.projectile.x)-4,Math.max(0,y(st.projectile.y)-4),8,8);
+  }
 }
 
 function updateFoeIndicator(): void {
@@ -1614,6 +1713,8 @@ function updateFoeIndicator(): void {
   }
   const left = s.x <= 20;
   const dist = Math.round(Math.abs(foe.x - cur.x));
+  if (!el.hidden && el.dataset.range === foe.id+'|'+dist+'|'+left) return;
+  el.dataset.range = foe.id+'|'+dist+'|'+left;
   el.hidden = false;
   el.style.left = left ? 'calc(8px + var(--safe-left))' : 'auto';
   el.style.right = left ? 'auto' : 'calc(8px + var(--safe-right))';

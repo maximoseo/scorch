@@ -310,6 +310,8 @@ class TankView {
   private barrelBaseX = 0;
   private gear = new RunningGear(this.group);
   private dents: THREE.Object3D[] = [];
+  private pennant = new THREE.Mesh(new THREE.PlaneGeometry(8,3.5),
+    new THREE.MeshStandardMaterial({side:THREE.DoubleSide, color:0xffb750}));
   private aerial: THREE.Object3D | null = null;
   private wheels: THREE.Object3D[] = [];
   private readonly tread: THREE.Texture;
@@ -456,6 +458,15 @@ class TankView {
         this.barrelBaseX = o.position.x;
       }
     });
+    if (this.aerial) {
+      const pole = this.aerial as THREE.Mesh;
+      pole.geometry.computeBoundingBox();
+      this.pennant.geometry.translate(4,-1.75,0);
+      this.pennant.position.y = pole.geometry.boundingBox!.max.y;
+      this.pennant.material.color.copy(team);
+      this.materials.add(this.pennant.material);
+      pole.add(this.pennant);
+    }
     this.rig.add(clone);
     if (this.dead) this.applyWreck();
   }
@@ -522,6 +533,9 @@ class TankView {
     for (const dent of this.dents) dent.visible = t.hp < t.maxHp*0.65;
     if (this.aerial) this.aerial.rotation.z = reduce ? 0 : 0.13 + Math.sin(time*6+t.id)*0.048
       + t.facing*(t.driveVel*0.002-state.wind*0.016) + this.susp*0.08;
+    const wind = state.wind*t.facing;
+    this.pennant.scale.x = Math.sign(wind)*Math.min(1,0.33+Math.abs(wind)/8);
+    this.pennant.rotation.z = -Math.sign(wind)*0.65/(1+Math.abs(wind)) + (reduce ? 0 : Math.sin(time*9)*0.12);
     const minAngle = clearAngle(t,state.terrain,0);
     if (!t.alive && this.barrel) this.barrel.rotation.z = minAngle*Math.PI/180 - this.rig.rotation.z;
     if (!t.alive) {
@@ -548,7 +562,7 @@ class TankView {
     const want = t.angle;
     this.visAngle = Math.max(minAngle, reduce ? want : this.visAngle+(want-this.visAngle)*Math.min(1,dt*12));
     if (this.barrel) {
-      this.recoil = Math.max(0, this.recoil - dt * 34);
+      this.recoil = reduce ? 0 : Math.max(0, this.recoil - dt * 34);
       // Elevation is measured from the horizon, including on a slope.
       const pitch = (this.visAngle * Math.PI) / 180 - this.rig.rotation.z;
       this.barrel.rotation.z = pitch;
@@ -558,7 +572,11 @@ class TankView {
 
     // wheels + tracks roll with movement
     this.wheelSpin += t.facing * dx / 6;
-    for (const w of this.wheels) w.rotation.z = -this.wheelSpin;
+    for (const w of this.wheels) {
+      w.rotation.z = -this.wheelSpin;
+      // The side view fully occludes the far bank.
+      w.visible = w.position.z * t.facing > 0;
+    }
     this.tread.offset.x = -this.wheelSpin * 0.16;
 
     this.marker.position.x = -Math.max(0, this.visAngle - 62) * 0.68;
@@ -571,6 +589,8 @@ class TankView {
   dispose(): void {
     this.disposed = true;
     this.gear.dispose();
+    this.pennant.geometry.dispose();
+    if (!this.aerial) this.pennant.material.dispose();
     this.clearRig();
     this.marker.geometry.dispose(); // outline shares this geometry
     this.marker.traverse(o => { if (o instanceof THREE.Mesh) o.material.dispose(); });
@@ -726,6 +746,7 @@ export class Renderer {
   private key: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
+  private guideCache = {tank:-1, angle:0, power:0, weapon:'', facing:0, x:0, y:0, wind:0, dot:0, bonus:false};
   private aimEdge: AimDots;
   private aimFill: AimDots;
   private lastTrailLine: THREE.Line;
@@ -734,6 +755,8 @@ export class Renderer {
   private seed = 1;
   private time = 0;
   private lastNow = 0;
+  private shadowTime = -1;
+  private lastShadowAngle = -1;
   private shake = 0;
   private flash = 0;
   private flashMesh: THREE.Mesh;
@@ -749,6 +772,23 @@ export class Renderer {
   private impactX = 0;
   private impactY = 0;
   private lastTurn = 0;
+  private intro = 0;
+  private resized = false;
+  private pinned = false;
+  private dragging = false;
+  private reduced = false;
+
+  toggleMap(): boolean {
+    this.resetView();
+    this.intro = 0;
+    this.pinned = !this.pinned;
+    return this.pinned;
+  }
+
+  aimWide(active:boolean): void {
+    this.dragging = active;
+    if (active) this.resetView();
+  }
 
   private spawnXs: number[] = [];
   private hudTop = 0;
@@ -813,7 +853,7 @@ export class Renderer {
     this.scene.add(this.aimEdge.points, this.aimFill.points);
     this.lastTrailLine = new THREE.Line(
       new THREE.BufferGeometry(),
-      new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.16 }),
+      new THREE.LineBasicMaterial({ color: '#bbf5ff', transparent: true, opacity: 0.64 }),
     );
     this.lastTrailLine.geometry.setAttribute('position',
       new THREE.BufferAttribute(new Float32Array(140 * 3), 3).setUsage(THREE.DynamicDrawUsage));
@@ -828,6 +868,7 @@ export class Renderer {
 
   resize(): void {
     const rect = this.canvas.getBoundingClientRect();
+    this.resized ||= this.cssW !== rect.width || this.cssH !== rect.height;
     this.cssW = Math.max(1, rect.width);
     this.cssH = Math.max(1, rect.height);
     this.dpr = Math.min(this.quality === 'low' ? 1 : this.quality === 'medium' ? 1.5 : 2, window.devicePixelRatio || 1);
@@ -1728,6 +1769,7 @@ export class Renderer {
   }
 
   zoom(factor: number): void {
+    this.intro = 0;
     this.userZoom = Math.max(0.5, Math.min(3, this.userZoom * factor));
   }
 
@@ -1809,6 +1851,11 @@ export class Renderer {
     let centerY = cur.y - 47 * size;
     const changed = this.lastTurn !== state.turn;
     this.lastTurn = state.turn;
+    if (changed) {
+      this.intro = this.reduced ? 0 : 1.55;
+      this.resetView();
+      this.impactZoom = 0;
+    } else if (!this.reduced) this.intro = Math.max(0,this.intro-dt);
 
     // Fit the whole vertical interval inside the *uncovered* part of the screen.
     // Use the live shell and a single anchor so a distant shooter can't drag
@@ -1826,26 +1873,34 @@ export class Renderer {
       Math.abs(t.x - x) < Math.abs(near.x - x) ? t : near, cur);
     const p = state.projectile ?? state.extra[0];
     const landing = state.phase === 'flying' && p && p.vy > 0;
-    if (this.impactZoom > 0) {
+    if (this.impactZoom > 0 && !this.reduced) {
       // Include newly wrecked tanks. Keep the impact framed through the blast.
       framePair(this.impactX, this.impactY, nearest(this.impactX, state.tanks), true);
       // Slow motion can outlast the zoom timer. Don't cut back to the old
       // shooter for a handful of frames before handing over the turn.
       this.impactZoom = Math.max(state.phase === 'between' ? 0.01 : 0, this.impactZoom - dt);
-    } else if (state.phase === 'flying' && p) {
+    } else if (state.phase === 'flying' && p && !this.reduced) {
       const anchor = landing ? nearest(p.x + p.vx * 0.18, state.tanks.filter(t => t.alive)) : cur;
       framePair(p.x, p.y, anchor, false);
     } else {
-      const foe = state.tanks.filter(t => t.alive && t.team !== cur.team)
-        .sort((a, b) => Math.abs(a.x - cur.x) - Math.abs(b.x - cur.x))[0];
-      if (foe && (Math.abs(cur.x - foe.x) + 150) * targetScale < this.cssW &&
-          (Math.abs(cur.y - foe.y) + 146) * targetScale < freeH) {
-        tx = (cur.x + foe.x) / 2;
-        centerY = (cur.y + foe.y) / 2 - 42;
+      let left = cur.x, right = cur.x, top = cur.y-110*size, bottom = cur.y+22;
+      for (const tank of state.tanks) {
+        if (!tank.alive) continue;
+        left = Math.min(left,tank.x);
+        right = Math.max(right,tank.x);
+        top = Math.min(top,tank.y-110*TANK_CLASSES[tank.cls].size);
+        bottom = Math.max(bottom,tank.y+22);
+      }
+      const fit = Math.min(this.cssW/(right-left+122),freeH/(bottom-top+20));
+      if (this.intro > 0 || this.reduced || this.dragging || this.pinned || fit >= targetScale) {
+        tx = (left+right)/2;
+        centerY = (top+bottom)/2;
+        targetScale = Math.min(targetScale,fit);
       }
     }
     targetScale = Math.max(0.32, Math.min(4, targetScale * this.userZoom));
-    const k = changed ? 1 : 1 - Math.exp(-dt * (landing || this.impactZoom > 0 ? 14 : 8));
+    const k = changed || this.resized || this.reduced ? 1 : 1 - Math.exp(-dt * (landing || this.impactZoom > 0 ? 14 : 8));
+    this.resized = false;
     this.scale += (targetScale - this.scale) * k;
     const viewH = this.cssH / this.scale;
     const ty = centerY - (midY - this.cssH / 2) / this.scale;
@@ -1881,14 +1936,14 @@ export class Renderer {
     const dt = this.lastNow ? Math.min(0.05, now - this.lastNow) : 0.016;
     this.lastNow = now;
     this.time += dt;
-    const reduce = !!opts.reduceMotion;
+    const reduce = this.reduced = !!opts.reduceMotion;
 
     // auto quality from frame time
     this.frameAvg = this.frameAvg * 0.95 + (dt * 1000) * 0.05;
     if (this.frameAvg > 26 && this.quality === 'high') this.setQuality('medium');
     else if (this.frameAvg > 34 && this.quality === 'medium') this.setQuality('low');
 
-    if (reduce) this.shake = 0;
+    if (reduce) { this.shake = 0; this.impactZoom = 0; }
     this.syncTerrain(state);
     this.syncBridgesLava(state);
     this.syncFieldObjects(state);
@@ -1997,6 +2052,15 @@ export class Renderer {
     (this.flashMesh.material as THREE.MeshBasicMaterial).opacity = reduce ? 0 : Math.min(0.22, this.flash);
     if (reduce) this.shake = 0;
 
+    // Static lighting can reuse the shadow texture while only the sky,
+    // flag and particles move. Also refresh when an async rig replaces its proxy.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = state.phase !== 'aim' || !!curT.driveVel ||
+      !!state.terrain.loose || this.lastShadowAngle !== curT.angle || this.time - this.shadowTime > 0.24;
+    if (this.renderer.shadowMap.needsUpdate) {
+      this.shadowTime = this.time;
+      this.lastShadowAngle = curT.angle;
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -2004,15 +2068,23 @@ export class Renderer {
     const t = state.tanks[state.order[state.turnIndex]!]!;
     const show = enabled && state.phase === 'aim' && t.human && t.weapon !== 'shield' && t.weapon !== 'emp';
     if (show) {
+      const dot = Math.min(2.6,Math.max(1,this.cssH/480 / this.scale));
+      const old = this.guideCache;
+      if (old.tank===t.id && old.angle===t.angle && old.power===t.power && old.weapon===t.weapon &&
+          old.facing===t.facing && old.x===t.x && old.y===t.y && old.wind===state.wind &&
+          old.bonus===!!t.rangeBonus && Math.abs(old.dot-dot)<0.025 && !state.terrain.loose) return;
+      old.tank=t.id; old.angle=t.angle; old.power=t.power; old.weapon=t.weapon; old.facing=t.facing;
+      old.x=t.x; old.y=t.y; old.wind=state.wind; old.dot=dot; old.bonus=!!t.rangeBonus;
       const size = TANK_CLASSES[t.cls].size;
       const plate = t.y - (t.cls === 'artillery' ? 94 : 80) * size;
       const arc = previewArc(state).filter(p => {
         if (Math.abs(p.x - t.x) < 42 * size && Math.abs(p.y - plate) < 23 * size) return false;
         return Math.hypot(p.x - t.x, p.y - t.y + 22) > (t.cls === 'artillery' ? 54 : 40) * size;
       });
-      this.aimEdge.set(arc, 13);
-      this.aimFill.set(arc, 8);
+      this.aimEdge.set(arc, 14*dot);
+      this.aimFill.set(arc, 9*dot);
     } else {
+      this.guideCache.tank=-1;
       this.aimEdge.hide();
       this.aimFill.hide();
     }

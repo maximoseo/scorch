@@ -1295,19 +1295,22 @@ function stepSim(state: GameState, h: number): void {
   while (remaining > 0 && state.phase === 'flying') {
     const sub = Math.min(1 / 240, remaining);
     remaining -= sub;
-    const active: Projectile[] = [];
-    if (state.projectile) active.push(state.projectile);
-    for (const p of state.extra) active.push(p);
+    // Retain surviving shots in order, then any children appended by the
+    // impacts. Children start next substep. Reuse the same array at 240 Hz.
+    const first = state.projectile;
+    const shots = state.extra;
+    const count = shots.length;
     state.projectile = null;
-    state.extra = [];
-    const alive: Projectile[] = [];
-    for (const p of active) {
-      if (stepProjectile(state, p, sub)) alive.push(p);
+    if (first && stepProjectile(state, first, sub)) state.projectile = first;
+    let next = 0;
+    for (let i = 0; i < count; i++) {
+      const shot = shots[i];
+      if (!stepProjectile(state, shot, sub)) continue;
+      if (!state.projectile) state.projectile = shot;
+      else shots[next++] = shot;
     }
-    if (alive.length > 0) {
-      state.projectile = alive.shift()!;
-      state.extra = [...alive, ...state.extra];
-    }
+    for (let i = count; i < shots.length; i++) shots[next++] = shots[i];
+    shots.length = next;
     if (!state.projectile && state.extra.length === 0 && !state.airstrike) {
       // Keep the original aim point even if the victim died or the nearest foe changed.
       const impact = state.lastImpact;

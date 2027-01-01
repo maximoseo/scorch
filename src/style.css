@@ -327,7 +327,7 @@ bdi {
   overflow: hidden;
   background: var(--bg);
 }
-.battle canvas {
+#battle-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -1550,3 +1550,86 @@ input.vol {
     transition-duration: 0.01ms !important;
   }
 }
+/* The field keeps physical left/right, including in RTL. */
+.range-row {
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
+}
+.battle-map {
+  display:flex;
+  align-items:center;
+  direction:ltr;
+  pointer-events:auto;
+  width:clamp(106px, 24vw, 178px);
+  height:48px;
+  padding:0 6px;
+  background:#121324de;
+  color:#ffe1ac;
+  border:1px solid #ffffff40;
+  border-radius:12px;
+}
+.battle-map canvas {width:calc(100% - 18px);height:40px}
+.battle-map svg {width:18px}
+.battle-map[aria-pressed=true] {border-color:var(--teal)}
+.aim-group,.weapon-btn,.drive-btn {background:#131420ef;border-color:#fff3}
+.aim-group {border-radius:15px}
+.aim-group .fine-btn {background:#f5e6c80c;border:none;font-size:23px}
+.aim-group .fine-btn:active,.fine-btn.wide:active {background:#ffba5233}
+.aim-group b {font-size:18px}
+.fire-btn:not(:disabled) {
+  color:#311309;
+  background:linear-gradient(#ffcc63,#ff7841);
+  border:1px solid #ffdaa6;
+  box-shadow:inset 0 1px #fff6,0 4px 0 #a43418,0 5px 15px #ff582a55;
+}
+.weapon-btn .weapon-meta small {display:none}
+.weapon-btn .weapon-meta strong {line-height:1.24}
+.drag-hint {color:#fff6e7;background:#161328bf}
+.finger-label {white-space:nowrap}
+@media(max-width:699px) {
+  .controls {grid-template-columns:48px 48px minmax(0,1fr) minmax(68px,22%);grid-template-areas:'aim aim aim aim' 'dl dr weapon fire';gap:6px}
+  .ctl-aim {grid-template-areas:'angle power';gap:6px}
+  .ctl-flip,.ctl-fine {
+    position:fixed;
+    width:48px;
+    height:48px;
+    top:calc(var(--safe-top) + 62px);
+    background:#121324d9;
+    border-radius:14px;
+  }
+  .ctl-flip {left:calc(var(--safe-left) + 10px)}
+  .ctl-fine {right:calc(var(--safe-right) + 10px)}
+  .fine-btn.wide svg {width:23px;height:23px}
+  .fine-btn.wide span {display:none}
+  .range-row {margin:0 54px; gap:5px}
+  .range-row .tank-chip {min-width:0;flex:auto}
+  .range-row .tanks-strip {flex-wrap:nowrap;min-width:0}
+  .range-row .battle-map {flex:0 0 102px}
+  .range-row:has(.tank-chip:nth-child(3)) .tanks-strip {display:grid;grid-template-columns:1fr 1fr}
+  .range-row:has(.tank-chip:nth-child(3)) .tank-chip {padding:3px;margin:0}
+  .range-row:has(.tank-chip:nth-child(3)) .tc-top {font-size:10px}
+  .weapon-btn .weapon-dot {width:30px;height:30px;border-radius:9px}
+  .weapon-meta strong {font-size:12px}
+  .weapon-ammo {border:none;padding:3px}
+  .drive-wrap {gap:3px}
+  .fuel-mini {height:4px}
+  .ctl-fire:not(:disabled) {font-size:18px}
+}
+@media(max-width:369px) {
+  .range-row .battle-map {flex-basis:78px}
+  .range-row .battle-map svg {display:none}
+  .range-row .battle-map canvas {width:100%}
+  .range-row .tc-top {font-size:10px;gap:3px}
+}
+@media(max-height:500px) and (min-width:700px) {
+  .range-row {margin-inline-start:auto}
+  .range-row .battle-map {width:104px}
+  .aim-group b {font-size:14px}
+  .range-row .tanks-strip {flex-wrap:nowrap; min-width:0}
+  .range-row .tank-chip {min-width:0}
+}
+.weapon-card .wc-top {width:100%;gap:4px}
+.wc-top > svg {min-width:18px;flex:1 1 62px;max-width:72px}
+.panel:has(.weapon-grid) .sheet-head button {min-height:48px;min-width:48px}

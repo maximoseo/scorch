@@ -304,7 +304,10 @@ class TankView {
   private barrel: THREE.Object3D | null = null;
   private barrelBaseX = 0;
   private wheels: THREE.Object3D[] = [];
-  private tracks: THREE.Mesh[] = [];
+  private readonly tread: THREE.Texture;
+  private readonly materials = new Set<THREE.MeshStandardMaterial>();
+  private loaded = false;
+  private disposed = false;
   private marker: THREE.Mesh;
   private bar: THREE.Sprite;
   private barCtx: CanvasRenderingContext2D;
@@ -367,8 +370,9 @@ class TankView {
     this.shield.visible = false;
     this.group.add(this.shield);
 
-    this.buildFallback(tread);
-    void loadModel(tank.cls).then((scene) => this.attach(scene, tread)).catch(() => {});
+    this.tread = tread.clone(); // each tank scrolls its own belt
+    this.buildFallback(this.tread);
+    void loadModel(tank.cls).then((scene) => this.attach(scene)).catch(() => {});
     this.redrawBar(name);
   }
 
@@ -394,36 +398,47 @@ class TankView {
       tr.position.set(0, 6, sz);
       tr.castShadow = true;
       this.rig.add(tr);
-      this.tracks.push(tr);
     }
+    this.materials.add(paint);
+    this.materials.add(bar.material);
+    this.materials.add(tm);
   }
 
-  private attach(scene: THREE.Group, tread: THREE.Texture): void {
+  private clearRig(): void {
+    // Fallback geometry is local. Loaded geometry belongs to the model cache.
+    this.rig.traverse(o => {
+      if (o instanceof THREE.Mesh && !this.loaded) o.geometry.dispose();
+    });
+    for (const material of this.materials) material.dispose();
+    this.materials.clear();
     this.rig.clear();
-    this.wheels = [];
-    this.tracks = [];
-    this.barrelBaseX = 0;
+  }
+
+  private attach(scene: THREE.Group): void {
+    if (this.disposed) return;
+    this.clearRig();
+    this.loaded = true;
     const clone = scene.clone(true);
+    const team = new THREE.Color(this.tank.paint);
+    const copies = new Map<THREE.MeshStandardMaterial, THREE.MeshStandardMaterial>();
+    const localMaterial = (source: THREE.MeshStandardMaterial) => {
+      const copy = copies.get(source);
+      if (copy) return copy;
+      const m = source.clone();
+      m.fog = false;
+      if (m.name === 'PaintLight') m.color.copy(team).lerp(new THREE.Color('#ffffff'), 0.4);
+      else if (m.name === 'PaintDark') m.color.copy(team).multiplyScalar(0.42);
+      else if (m.name === 'Paint' || m.name === 'Stripe') m.color.copy(team);
+      else if (m.name === 'Track') m.map = this.tread;
+      copies.set(source, m);
+      this.materials.add(m);
+      return m;
+    };
     clone.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.isMesh) {
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        const m = mesh.material as THREE.MeshStandardMaterial;
-        if (m && (m.name === 'Paint' || m.name === 'PaintLight' || m.name === 'PaintDark' || m.name === 'Stripe')) {
-          const cm = m.clone();
-          const team = new THREE.Color(this.tank.paint);
-          if (m.name === 'PaintLight') cm.color.copy(team).lerp(new THREE.Color('#ffffff'), 0.4);
-          else if (m.name === 'PaintDark') cm.color.copy(team).multiplyScalar(0.42);
-          else cm.color.copy(team);
-          mesh.material = cm;
-        } else if (m && m.name === 'Track') {
-          const cm = m.clone();
-          cm.map = tread;
-          mesh.material = cm;
-          this.tracks.push(mesh);
-        }
-        (mesh.material as THREE.MeshStandardMaterial).fog = false;
+      if (o instanceof THREE.Mesh) {
+        o.castShadow = true;
+        o.receiveShadow = true;
+        o.material = Array.isArray(o.material) ? o.material.map(localMaterial) : localMaterial(o.material);
       }
       if (o.name.startsWith('Wheel')) this.wheels.push(o);
       if (o.name === 'Barrel') {
@@ -436,13 +451,7 @@ class TankView {
   }
 
   private applyWreck(): void {
-    this.rig.traverse((o) => {
-      const mesh = o as THREE.Mesh;
-      if (mesh.isMesh) {
-        const m = mesh.material as THREE.MeshStandardMaterial;
-        if (m && m.color) m.color.multiplyScalar(0.28);
-      }
-    });
+    for (const material of this.materials) material.color.multiplyScalar(0.28);
     this.rig.position.set(0, 0, 0);
     this.marker.visible = false;
     this.bar.visible = false;
@@ -529,10 +538,7 @@ class TankView {
     this.wheelX = t.x;
     this.wheelSpin += t.facing * dx / 6;
     for (const w of this.wheels) w.rotation.z = -this.wheelSpin;
-    for (const tr of this.tracks) {
-      const m = tr.material as THREE.MeshStandardMaterial;
-      if (m.map) m.map.offset.x = -this.wheelSpin * 0.16;
-    }
+    this.tread.offset.x = -this.wheelSpin * 0.16;
 
     this.marker.position.x = -Math.max(0, this.visAngle - 62) * 0.68;
     this.marker.position.y = this.bar.position.y - 18 + Math.sin(time * 3 + t.id) * 1.5;
@@ -542,7 +548,15 @@ class TankView {
   }
 
   dispose(): void {
+    this.disposed = true;
+    this.clearRig();
+    this.marker.geometry.dispose(); // outline shares this geometry
+    this.marker.traverse(o => { if (o instanceof THREE.Mesh) o.material.dispose(); });
+    this.shield.geometry.dispose();
+    (this.shield.material as THREE.Material).dispose();
+    this.bar.material.dispose();
     this.barTex.dispose();
+    this.tread.dispose();
   }
 }
 
@@ -803,6 +817,14 @@ export class Renderer {
     this.resize();
   }
 
+  private disposeTanks(): void {
+    for (const v of this.tankViews.values()) {
+      this.scene.remove(v.group);
+      v.dispose();
+    }
+    this.tankViews.clear();
+  }
+
   reset(seed: number, arena: ArenaId = 'desert', spawns: number[] = []): void {
     this.seed = seed;
     this.arena = arena;
@@ -815,11 +837,7 @@ export class Renderer {
     this.debris.clear();
     for (const e of this.effects) this.scene.remove(e.obj);
     this.effects = [];
-    for (const v of this.tankViews.values()) {
-      this.scene.remove(v.group);
-      v.dispose();
-    }
-    this.tankViews.clear();
+    this.disposeTanks();
     for (const v of this.projViews.values()) this.scene.remove(v.group, v.trail);
     this.projViews.clear();
     this.userPanX = 0;
@@ -2057,6 +2075,7 @@ export class Renderer {
   }
 
   dispose(): void {
+    this.disposeTanks();
     // release every geometry/material/texture so repeated battles do not leak
     // WebGL contexts (the browser drops them after ~16 and the picture goes black)
     this.scene.traverse((o) => {

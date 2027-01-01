@@ -14,12 +14,13 @@ export async function resume(page, save) {
 }
 
 // Find actual shots for each seeded arena, including a reply from the far tank.
-export function exchange(arena, mode='hotseat', weapon='baby') {
+export function exchange(arena, mode='hotseat', weapon='baby', hotseatPlayers=2) {
+  const turns = mode === 'hotseat' && hotseatPlayers === 2 ? 2 : 1;
   for (let seed=1; seed<=60; seed++) {
-    const s = sim.createBattle({mode,stage:mode==='campaign'?1:4,seed,arena,windStrength:'calm'});
+    const s = sim.createBattle({mode,hotseatPlayers,stage:mode==='campaign'?1:4,seed,arena,windStrength:'calm'});
     const save = structuredClone(sim.serializeBattle(s));
     const shots=[];
-    for (let n=0; n<(mode==='hotseat'?2:1); n++) {
+    for (let n=0; n<turns; n++) {
       const t = sim.currentTank(s);
       const target = s.tanks.find(other=>other.team!==t.team);
       let best = null;
@@ -40,7 +41,7 @@ export function exchange(arena, mode='hotseat', weapon='baby') {
       shots.push(best);
       if (s.winner) break;
     }
-    if (shots.length===(mode==='hotseat'?2:1)) return {save,shots};
+    if (shots.length===turns) return {save,shots};
   }
   throw Error('No exchange in '+arena);
 }

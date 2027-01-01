@@ -68,7 +68,6 @@ export class Synth {
       const data = buf.getChannelData(0);
       for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
       this.noise = buf;
-      this.buildLoops();
       if (this.mood) this.startScheduler();
     } catch {
       this.ctx = null;
@@ -78,11 +77,13 @@ export class Synth {
   setVolumes(music: number, sfx: number): void {
     this.musicVol = music;
     this.sfxVol = sfx;
+    if (!sfx) this.silenceBattle();
     if (this.music) this.music.gain.value = music * 0.16;
     if (this.sfx) this.sfx.gain.value = sfx;
   }
 
-  private buildLoops(): void {
+  private ensureLoops(): void {
+    if (this.engineGain || !this.enabled || !this.sfxVol || this.background || this.mood !== 'battle') return;
     if (!this.ctx || !this.sfx || !this.noise) return;
     // engine idle
     this.engineGain = this.ctx.createGain();
@@ -122,19 +123,21 @@ export class Synth {
   }
 
   setEngine(throttle: number, speed: number): void {
+    this.ensureLoops();
     if (!this.ctx || !this.engineGain || !this.engineOsc || !this.engineOsc2) return;
     const t = this.ctx.currentTime;
-    const target = this.enabled ? 0.035 + throttle * 0.1 : 0;
+    const target = 0.035 + throttle * 0.1;
     this.engineGain.gain.setTargetAtTime(target, t, 0.08);
     this.engineOsc.frequency.setTargetAtTime(48 + speed * 0.5, t, 0.1);
     this.engineOsc2.frequency.setTargetAtTime(96 + speed * 1.0, t, 0.1);
   }
 
   setWind(w: number): void {
+    this.ensureLoops();
     if (!this.ctx || !this.windGain || !this.windFilter) return;
     const t = this.ctx.currentTime;
     const mag = Math.abs(w);
-    this.windGain.gain.setTargetAtTime(this.enabled ? (mag / 12) * 0.1 : 0, t, 0.25);
+    this.windGain.gain.setTargetAtTime((mag / 12) * 0.1, t, 0.25);
     this.windFilter.frequency.setTargetAtTime(360 + mag * 55, t, 0.25);
   }
 
@@ -334,8 +337,16 @@ export class Synth {
   /* ------------------------------------------------------------- music */
 
   silenceBattle(): void {
-    this.engineGain?.gain.setTargetAtTime(0, this.now(), 0.02);
-    this.windGain?.gain.setTargetAtTime(0, this.now(), 0.02);
+    for (const source of [this.engineOsc, this.engineOsc2, this.windSrc]) {
+      source?.stop();
+      source?.disconnect();
+    }
+    this.engineGain?.disconnect();
+    this.windFilter?.disconnect();
+    this.windGain?.disconnect();
+    this.engineOsc = this.engineOsc2 = null;
+    this.windSrc = this.windFilter = null;
+    this.engineGain = this.windGain = null;
   }
 
   setMood(mood: Mood | null): void {

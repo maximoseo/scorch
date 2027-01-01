@@ -692,6 +692,12 @@ function turnKey(st: GameState): string {
   return `${st.turn}|${st.phase}|${st.order[st.turnIndex]}|${battlePaused() ? 'p' : 'r'}`;
 }
 
+function syncRange(el: HTMLInputElement, value: number): void {
+  if (el.valueAsNumber !== value) el.valueAsNumber = value;
+  const min = Number(el.min);
+  el.style.setProperty('--fill', (100 * (value - min) / (Number(el.max) - min)) + '%');
+}
+
 function syncBattleUi(force = false): void {
   if (!state || !refs) return;
   const st = state;
@@ -741,8 +747,8 @@ function syncBattleUi(force = false): void {
   refs.power.disabled = !editable;
   app.querySelectorAll('.fine-btn').forEach((b) => ((b as HTMLButtonElement).disabled = !editable));
 
-  if (document.activeElement !== refs.angle) refs.angle.value = String(tank.angle);
-  if (document.activeElement !== refs.power) refs.power.value = String(tank.power);
+  syncRange(refs.angle, tank.angle);
+  syncRange(refs.power, tank.power);
   refs.angleVal.textContent = `${tank.angle}°`;
   refs.powerVal.textContent = String(tank.power);
 
@@ -1466,6 +1472,7 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if ((overlayOpen() && overlayKind !== 'tutorial') || !canControl()) return;
+  if (e.target instanceof HTMLInputElement && e.target.type === 'range' && e.key.startsWith('Arrow')) return;
   const tank = currentTank(state);
   let handled = true;
   switch (e.key) {

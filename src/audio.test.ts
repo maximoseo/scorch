@@ -7,48 +7,87 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('cancels queued notes across background, mute and mood changes and fades both loops', () => {
+it('runs engine and wind only in audible battles and cancels queued notes', () => {
   vi.useFakeTimers();
   function node() {
     const param = { value: 0, setTargetAtTime: vi.fn(), setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
     return { gain: param, frequency: param, Q: param, connect: vi.fn(), disconnect: vi.fn(), start: vi.fn(), stop: vi.fn() };
   }
-  const oscillators: ReturnType<typeof node>[] = [];
-  const gains: ReturnType<typeof node>[] = [];
   class Context {
     sampleRate = 8;
     currentTime = 0;
     state = 'running';
-    createGain() { const g = node(); gains.push(g); return g; }
+    createGain = node;
     createBiquadFilter = node;
     createBufferSource = node;
     createBuffer() { return { getChannelData: () => new Float32Array(12) }; }
-    createOscillator() { const osc = node(); oscillators.push(osc); return osc; }
+    createOscillator = node;
     suspend() { this.state = 'suspended'; }
     resume() { this.state = 'running'; }
   }
   vi.stubGlobal('window', { AudioContext: Context, setInterval, clearInterval });
   const synth = new Synth();
-  synth.setMood('battle');
+  const frame = () => { synth.setEngine(1, 40); synth.setWind(8); };
+  const sources = () => [synth['engineOsc'], synth['engineOsc2'], synth['windSrc']];
+  const expectStopped = (loops: ReturnType<typeof sources>) => {
+    for (const loop of loops) {
+      expect(loop!.stop).toHaveBeenCalledOnce();
+      expect(loop!.disconnect).toHaveBeenCalledOnce();
+    }
+    expect(sources()).toEqual([null, null, null]);
+  };
+
+  synth.setMood('menu');
   synth.unlock();
-  synth.setEngine(1, 40);
-  synth.setWind(8);
+  frame();
+  expect(sources()).toEqual([null, null, null]);
+  synth.setMood('battle');
+  frame();
+  const initial = sources();
+  frame();
+  expect(sources()).toEqual(initial);
+  for (const loop of initial) expect(loop!.start).toHaveBeenCalledOnce();
   vi.advanceTimersByTime(200);
-  const notes = oscillators.slice(2);
+  const notes = [...synth['notes']];
   expect(notes.length).toBeGreaterThan(0);
   synth.suspend();
+  frame();
+  expectStopped(initial);
   expect(vi.getTimerCount()).toBe(0);
   for (const osc of notes) expect(osc.disconnect).toHaveBeenCalledOnce();
+
   synth.resume();
   synth.resume();
   expect(vi.getTimerCount()).toBe(1);
+  frame();
+  const resumed = sources();
   vi.advanceTimersByTime(200);
+  const queued = [...synth['notes']];
+  expect(queued.length).toBeGreaterThan(0);
   synth.setMood('win');
-  for (const index of [3, 5]) expect(gains[index]!.gain.setTargetAtTime).toHaveBeenLastCalledWith(0, 0, 0.02);
-  expect(oscillators.at(-1)!.disconnect).toHaveBeenCalledOnce();
+  expectStopped(resumed);
+  for (const note of queued) expect(note.disconnect).toHaveBeenCalledOnce();
+
+  synth.setMood('battle');
+  frame();
+  const playing = sources();
   synth.enabled = false;
-  expect(gains[0]!.gain.value).toBe(0);
+  frame();
+  expectStopped(playing);
+  expect(synth['master']!.gain.value).toBe(0);
   expect(vi.getTimerCount()).toBe(0);
+  synth.enabled = true;
+  frame();
+  const unmuted = sources();
+  synth.setVolumes(0.7, 0);
+  frame();
+  expectStopped(unmuted);
+  synth.setVolumes(0.7, 0.9);
+  frame();
+  const active = sources();
+  synth.silenceBattle();
+  synth.silenceBattle();
+  expectStopped(active);
 });
 
 it('gives each weapon a distinct launch envelope', () => {

@@ -47,7 +47,8 @@ try {
           await page.evaluate(()=>{
             const r=window.__scorchRenderer;
             r.resize();
-            r.resized=true; // reframe the same simulation tick after changing viewport
+            if ("resized" in r) r.resized=true;
+            else r.lastTurn=-1; // 1.1.0 snapped the camera only on a turn change
             window.tick(0);
           });
           await page.screenshot({path:AFTER+'/'+arena+'-'+lang+'-'+width+'x'+height+'-'+name+'.png'});
@@ -76,9 +77,9 @@ try {
       const fire=()=>page.evaluate(()=>document.querySelector('[data-action="fire"]').click());
       await aim(page,shots[0]);
       await page.evaluate(()=>{for(let i=0;i<6;i++)window.tick()});
-      await page.evaluate(()=>window.__scorchRenderer.aimWide(true));
+      await page.evaluate(()=>window.__scorchRenderer.aimWide?.(true));
       await capture('aim');
-      await page.evaluate(()=>window.__scorchRenderer.aimWide(false));
+      await page.evaluate(()=>window.__scorchRenderer.aimWide?.(false));
       await fire();
       for (const name of ['flight','explosion','crater']) {
         await advance(name);

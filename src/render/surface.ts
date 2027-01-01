@@ -8,8 +8,11 @@ export function cutaway(seed: number): THREE.Texture {
   const canvas = document.createElement('canvas');
   const w = canvas.width = 1024, h = canvas.height = 1024;
   const c = canvas.getContext('2d')!;
-  c.fillStyle = '#e8e8e8';
+  c.fillStyle = '#f5f5f5';
   c.fillRect(0,0,w,h);
+  // sRGB decoding increases the contrast of dark overlays. Keep a light
+  // neutral base and soften the marks before multiplying by the strata.
+  c.globalAlpha = 0.52;
   const tau = Math.PI*2;
   // Flaking ledges and fault lines in the rock.
   for(let y=14; y<h; y+=8+rnd()*(y<100?9:58)) {
@@ -59,6 +62,7 @@ export function cutaway(seed: number): THREE.Texture {
     }
   }
   const tile = new THREE.CanvasTexture(canvas);
+  tile.colorSpace = THREE.SRGBColorSpace;
   tile.wrapS=THREE.RepeatWrapping;
   return tile;
 }

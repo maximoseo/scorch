@@ -525,17 +525,21 @@ class TankView {
     const dx = t.x - this.wheelX;
     this.wheelX = t.x;
     this.gear.update(t, state.terrain, dx);
-    // Keep the contact point in lockstep with collision, even on moving soil.
-    const height = t.fallVy !== null ? Math.min(t.y,t.prevY+(t.y-t.prevY)*alpha) : t.y;
-    this.group.position.set(t.x, Y(height), 0);
+    // Keep collision-driven gear current, but present the moving rig between
+    // fixed samples. Stationary tanks snap to freshly reshaped ground.
+    const x = t.prevX + (t.x - t.prevX) * alpha;
+    const y = t.prevY + (t.y - t.prevY) * alpha;
+    const height = t.fallVy !== null ? Math.min(t.y, y) : t.prevX !== t.x ? y : t.y;
+    this.group.position.set(x, Y(height), 0);
     this.group.rotation.y = t.facing === 1 ? 0 : Math.PI;
     this.rig.rotation.z = -t.tilt * t.facing;
     for (const dent of this.dents) dent.visible = t.hp < t.maxHp*0.65;
     if (this.aerial) this.aerial.rotation.z = reduce ? 0 : 0.13 + Math.sin(time*6+t.id)*0.048
       + t.facing*(t.driveVel*0.002-state.wind*0.016) + this.susp*0.08;
     const wind = state.wind*t.facing;
-    this.pennant.scale.x = Math.sign(wind)*Math.min(1,0.33+Math.abs(wind)/8);
-    this.pennant.rotation.z = -Math.sign(wind)*0.65/(1+Math.abs(wind)) + (reduce ? 0 : Math.sin(time*9)*0.12);
+    const direction = Math.sign(wind) || 1;
+    this.pennant.scale.x = direction*Math.min(1,0.33+Math.abs(wind)/8);
+    this.pennant.rotation.z = -direction*0.65/(1+Math.abs(wind)) + (reduce ? 0 : Math.sin(time*9)*0.12);
     const minAngle = clearAngle(t,state.terrain,0);
     if (!t.alive && this.barrel) this.barrel.rotation.z = minAngle*Math.PI/180 - this.rig.rotation.z;
     if (!t.alive) {
@@ -1947,7 +1951,11 @@ export class Renderer {
     this.syncTerrain(state);
     this.syncBridgesLava(state);
     this.syncFieldObjects(state);
+    const viewportChanged = this.resized;
+    const lightX = this.key.position.x, targetY = this.key.target.position.y;
     this.updateCamera(state, dt);
+    // Both light and target follow fx. Only the target follows fy.
+    const lightMoved = lightX !== this.key.position.x || targetY !== this.key.target.position.y;
     if (this.sky) {
       const u = (this.sky.material as THREE.ShaderMaterial).uniforms;
       u.pan.value = this.fx * 0.000016;
@@ -2055,7 +2063,8 @@ export class Renderer {
     // Static lighting can reuse the shadow texture while only the sky,
     // flag and particles move. Also refresh when an async rig replaces its proxy.
     this.renderer.shadowMap.autoUpdate = false;
-    this.renderer.shadowMap.needsUpdate = state.phase !== 'aim' || !!curT.driveVel ||
+    this.renderer.shadowMap.needsUpdate = viewportChanged || lightMoved || !this.key.shadow.map ||
+      state.phase !== 'aim' || !!curT.driveVel ||
       !!state.terrain.loose || this.lastShadowAngle !== curT.angle || this.time - this.shadowTime > 0.24;
     if (this.renderer.shadowMap.needsUpdate) {
       this.shadowTime = this.time;

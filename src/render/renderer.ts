@@ -123,7 +123,7 @@ class PointCloud {
 
 class Debris {
   mesh: THREE.InstancedMesh;
-  private items: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; rot: number; vr: number; life: number; max: number; s: number }> = [];
+  private items: Array<{ x: number; y: number; z: number; vx: number; vy: number; vz: number; rot: number; vr: number; life: number; max: number; s: number; rest: boolean }> = [];
   private dummy = new THREE.Object3D();
   private cap: number;
 
@@ -148,7 +148,7 @@ class Debris {
         x: x + (Math.random() - 0.5) * 14, y, z: (Math.random() - 0.5) * 20,
         vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, vz: (Math.random() - 0.5) * 60,
         rot: Math.random() * 6, vr: (Math.random() - 0.5) * 12,
-        life: 0, max: 1.1 + Math.random() * 0.9, s: 2 + Math.random() * 4,
+        life: 0, max: 1.1 + Math.random() * 0.9, s: 2 + Math.random() * 4, rest: false,
       });
     }
   }
@@ -169,6 +169,13 @@ class Debris {
         d.vy *= -0.32;
         d.vx *= 0.6;
         d.vr *= 0.5;
+        if (Math.abs(d.vy) < 40) d.rest = true; // settled: become a flat ground mark
+      }
+      if (d.rest) {
+        d.y = gy;
+        d.vy = 0;
+        d.vx *= 0.8;
+        d.vr = 0;
       }
       out.push(d);
     }
@@ -176,10 +183,17 @@ class Debris {
     this.mesh.count = out.length;
     for (let i = 0; i < out.length; i++) {
       const d = out[i]!;
-      this.dummy.position.set(d.x, Y(d.y), d.z);
-      this.dummy.rotation.set(d.rot, d.rot * 0.7, 0);
       const fade = 1 - Math.max(0, d.life / d.max - 0.7) / 0.3;
-      this.dummy.scale.setScalar(d.s * fade);
+      if (d.rest) {
+        // flat chip lying on the surface, never a ball buried under a tank
+        this.dummy.position.set(d.x, Y(d.y) + d.s * 0.12, d.z);
+        this.dummy.rotation.set(0, d.rot, 0);
+        this.dummy.scale.set(d.s * fade, d.s * fade * 0.22, d.s * fade);
+      } else {
+        this.dummy.position.set(d.x, Y(d.y), d.z);
+        this.dummy.rotation.set(d.rot, d.rot * 0.7, 0);
+        this.dummy.scale.setScalar(d.s * fade);
+      }
       this.dummy.updateMatrix();
       this.mesh.setMatrixAt(i, this.dummy.matrix);
     }
@@ -1490,7 +1504,7 @@ export class Renderer {
     tex.colorSpace = THREE.SRGBColorSpace;
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
     sp.scale.set(60, 27, 1);
-    sp.position.set(x + (Math.random() - 0.5) * 12, Y(y - 34), 24);
+    sp.position.set(x + (Math.random() - 0.5) * 12, Y(y - 118), 24); // start above the name plate
     sp.renderOrder = 50;
     this.scene.add(sp);
     this.effects.push({ obj: sp, life: 0, max: 1.1, kind: 'text', r: 0 });
@@ -1692,13 +1706,20 @@ export class Renderer {
       const span = maxX - minX + 220;
       tx = (minX + maxX) / 2;
       targetScale = Math.max(minScale * 0.5, Math.min(minScale * 1.3, (this.cssW * 0.7) / span));
-      focusY = (p.y + (shooter ? shooter.y : p.y)) / 2;
-      ty = focusY - (this.cssH / targetScale) * 0.04;
+      // late flight (shell descending): anchor on the target ground so the
+      // target area stays in view until the explosion, not empty sky/ground
+      const anchorY = p.vy > 0 && target ? target.y : shooter ? shooter.y : p.y;
+      focusY = (p.y + anchorY) / 2;
+      ty = placeY(focusY, targetScale, (this.hudTop + freeH * 0.6) / this.cssH);
     }
     if (this.impactZoom > 0) {
-      tx = this.impactX;
-      ty = this.impactY - (this.cssH / targetScale) * 0.08;
-      targetScale *= 1 + this.impactZoom * 0.35;
+      // zoom on the impact but keep the nearest tank in the picture
+      const near = foes[0] ?? cur;
+      tx = (this.impactX + near.x) / 2;
+      focusY = (this.impactY + near.y) / 2;
+      const fit = (this.cssW * 0.8) / (Math.abs(this.impactX - near.x) + 180);
+      targetScale = Math.min(targetScale * (1 + this.impactZoom * 0.25), Math.max(minScale * 0.6, fit));
+      ty = placeY(focusY, targetScale, (this.hudTop + freeH * 0.6) / this.cssH);
       this.impactZoom = Math.max(0, this.impactZoom - dt * 1.4);
     }
     targetScale *= this.userZoom;

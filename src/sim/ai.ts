@@ -56,7 +56,9 @@ export function simulateShot(
   target: AiTank,
 ): number {
   const a = clamp(angle, 0, 89) * DEG;
-  const sp = launchSpeed(power, weapon);
+  // airstrike bombs drop around the baby-shell impact point, not a shell of its own
+  const trajWeapon = weapon === 'airstrike' ? 'baby' : weapon;
+  const sp = launchSpeed(power, trajWeapon);
   const tip = barrelTip(tank, clamp(angle, 0, 89));
   let x = tip.x;
   let y = tip.y;
@@ -65,6 +67,7 @@ export function simulateShot(
   const dt = 1 / 90;
   const targetY = target.y - 14;
   let lastDist = Math.hypot(x - target.x, y - targetY);
+  let bounces = 0;
   for (let i = 0; i < 900; i++) {
     vy += WORLD.gravity * dt;
     vx += world.wind * WORLD.windAccel * dt;
@@ -80,6 +83,14 @@ export function simulateShot(
       if (d < 18) return t.id === target.id ? 0 : 220;
     }
     if (y >= world.terrain.y(x)) {
+      // bouncer keeps bouncing (up to 3) before it detonates
+      if (weapon === 'bouncer' && bounces < 3) {
+        bounces++;
+        y = world.terrain.y(x) - 2;
+        vy = -Math.abs(vy) * 0.55;
+        vx *= 0.8;
+        continue;
+      }
       const surfaceDist = Math.hypot(x - target.x, world.terrain.y(x) - 14 - targetY);
       return Math.min(surfaceDist, Math.hypot(x - target.x, y - targetY));
     }

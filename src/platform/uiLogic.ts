@@ -13,7 +13,7 @@ export interface RepeatOptions {
 }
 
 export type OverlayKind =
-  | 'none' | 'pause' | 'settings' | 'weapons' | 'result' | 'tutorial' | 'update' | 'whatsnew' | 'tanks' | 'hotseat';
+  | 'none' | 'pause' | 'settings' | 'weapons' | 'result' | 'tutorial' | 'update' | 'whatsnew' | 'tanks' | 'hotseat' | 'howto' | 'confirm';
 
 export interface BackContext {
   screen: 'menu' | 'campaign' | 'shop' | 'battle';
@@ -46,6 +46,8 @@ export function backAction(ctx: BackContext): BackAction {
     case 'whatsnew':
     case 'tanks':
     case 'hotseat':
+    case 'howto':
+    case 'confirm':
       return 'close-overlay';
     default:
       return ctx.paused ? 'resume' : 'battle-pause';

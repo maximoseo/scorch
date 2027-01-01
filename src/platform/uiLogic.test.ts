@@ -25,6 +25,19 @@ describe('backAction', () => {
     expect(backAction({ screen: 'campaign', overlay: 'none', paused: false, resultShown: false })).toBe('menu-main');
     expect(backAction({ screen: 'menu', overlay: 'none', paused: false, resultShown: false })).toBe('none');
   });
+  it('Back never closes the app for any open window on any screen', () => {
+    const kinds = ['pause', 'settings', 'weapons', 'result', 'tutorial', 'update', 'whatsnew', 'tanks', 'hotseat', 'howto', 'confirm'] as const;
+    for (const screen of ['battle', 'menu', 'campaign', 'shop'] as const) {
+      for (const overlay of kinds) {
+        const a = backAction({ screen, overlay, paused: overlay === 'pause', resultShown: overlay === 'result' });
+        expect(a, `${screen}/${overlay}`).not.toBe('none');
+      }
+    }
+  });
+  it('howto and confirm close on Back (menu included)', () => {
+    expect(backAction({ screen: 'menu', overlay: 'howto', paused: false, resultShown: false })).toBe('close-overlay');
+    expect(backAction({ screen: 'battle', overlay: 'confirm', paused: false, resultShown: false })).toBe('close-overlay');
+  });
 });
 
 describe('repeatOptions', () => {

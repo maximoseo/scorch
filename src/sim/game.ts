@@ -292,9 +292,8 @@ export function createBattle(opts: BattleOptions): GameState {
   const terrain = Terrain.generate(seed, arena);
   const total = mode === 'hotseat' ? hotseatPlayers : 1 + enemyCount + (teams || (mode === 'campaign' && boss) ? 1 : 0);
   const slots = spawnPositions(total, terrain, rng).sort((a, b) => a - b);
-  // never start a tank on a bridge over a gap: push it to solid ground nearby
-  for (let i = 0; i < slots.length; i++) {
-    let x = slots[i]!;
+  // never start a tank on a bridge over a gap or in lava: push to safe ground
+  const offBridge = (x: number): number => {
     for (const b of terrain.bridges) {
       if (x > b.x0 - 60 && x < b.x1 + 60) {
         const left = b.x0 - 70;
@@ -303,7 +302,55 @@ export function createBattle(opts: BattleOptions): GameState {
         x = clamp(x, 40, WORLD.w - 40);
       }
     }
-    slots[i] = x;
+    for (const l of terrain.lava) {
+      if (x > l.x0 - 30 && x < l.x1 + 30) {
+        const left = l.x0 - 40;
+        const right = l.x1 + 40;
+        x = Math.abs(x - left) < Math.abs(x - right) ? left : right;
+        x = clamp(x, 40, WORLD.w - 40);
+      }
+    }
+    return x;
+  };
+  // collect every safe spot (off bridges/lava, sane ground), then spread the
+  // tanks with farthest-point sampling so they never start overlapping
+  const onBridge = (x: number) => terrain.bridges.some((b) => x >= b.x0 - 30 && x <= b.x1 + 30);
+  const cands: number[] = [];
+  for (let x = 40; x <= WORLD.w - 40; x += 5) {
+    const c = offBridge(x);
+    if (!terrain.inLava(c) && !onBridge(c) && terrain.y(c) < 560 && terrain.y(c) > 150) {
+      if (cands.length === 0 || c - cands[cands.length - 1]! >= 5) cands.push(c);
+    }
+  }
+  const n = slots.length;
+  const placed: number[] = [];
+  if (cands.length >= n) {
+    for (let i = 0; i < n; i++) {
+      const ideal = 60 + ((i + 0.5) * (WORLD.w - 120)) / n;
+      let best = cands[0]!;
+      let bestScore = -Infinity;
+      for (const c of cands) {
+        if (placed.length === 0) {
+          const score = -Math.abs(c - ideal);
+          if (score > bestScore) {
+            bestScore = score;
+            best = c;
+          }
+        } else {
+          // pure farthest-point: maximize the minimum gap to placed tanks
+          const minD = Math.min(...placed.map((p) => Math.abs(p - c)));
+          if (minD > bestScore) {
+            bestScore = minD;
+            best = c;
+          }
+        }
+      }
+      placed.push(best);
+    }
+    placed.sort((a, b) => a - b);
+    for (let i = 0; i < n; i++) slots[i] = placed[i]!;
+  } else {
+    for (let i = 0; i < n; i++) slots[i] = offBridge(slots[i]!);
   }
 
   const tanks: Tank[] = [];
@@ -386,11 +433,13 @@ export function createBattle(opts: BattleOptions): GameState {
         );
       } else {
         const cls = boss && enemyI === 0 ? 'heavy' : ENEMY_CLASSES[enemyI % ENEMY_CLASSES.length]!;
+        // free-for-all rumble: every AI is its own team so they fight each other
+        const enemyTeam = mode === 'rumble' && !teams ? enemyI + 1 : 1;
         const t = makeTank(
           tanks.length + 1,
           slots[s]!,
           false,
-          1,
+          enemyTeam,
           cls,
           ENEMY_COLORS[enemyI % ENEMY_COLORS.length]!,
           (enemyI % 4) + 1,
@@ -619,6 +668,7 @@ export function fireWeapon(
 ): boolean {
   if (state.phase !== 'aim') return false;
   const t = currentTank(state);
+  if (!t.alive) return false;
   if (opts.facing) t.facing = opts.facing;
   if (opts.angle !== undefined) t.angle = clamp(Math.round(opts.angle), 0, 89);
   if (opts.power !== undefined) t.power = clamp(Math.round(opts.power), 10, 100);
@@ -631,6 +681,7 @@ export function fireWeapon(
   t.driveDir = 0;
   t.driveVel = 0;
   t.aiDrive = null;
+  state.lastImpact = null; // each shot learns from its own impact only
 
   if (weapon === 'shield') {
     if (t.ammo.shield !== Infinity) t.ammo.shield -= 1;
@@ -744,23 +795,24 @@ function applyDamage(
   if (!tank.alive || amount <= 0) return 0;
   let dmg = amount;
   if (tank.shield && !ignoreShield) dmg = Math.max(1, Math.round(dmg * 0.5));
+  let absorbed = 0;
   if (tank.armor > 0 && !ignoreShield) {
-    const absorbed = Math.min(tank.armor, dmg);
+    absorbed = Math.min(tank.armor, dmg);
     tank.armor -= absorbed;
     dmg -= absorbed;
   }
   tank.hp = Math.max(0, tank.hp - dmg);
   const killed = tank.hp <= 0;
-  emit(state, { type: 'damage', tankId: tank.id, amount: dmg, x, y, killed });
+  emit(state, { type: 'damage', tankId: tank.id, amount: dmg + absorbed, x, y, killed });
   if (attackerId >= 0 && attackerId !== tank.id) {
     const attacker = state.tanks[attackerId];
     if (attacker) {
-      attacker.damage += dmg;
+      attacker.damage += dmg + absorbed;
       if (killed) attacker.kills++;
     }
   }
   if (killed) tank.alive = false;
-  return dmg;
+  return dmg + absorbed;
 }
 
 function explodeBarrel(state: GameState, barrel: Barrel, ownerId: number): void {
@@ -837,7 +889,8 @@ function explode(
     if (ownerId >= 0 && ownerId === t.id) dmg *= 0.6;
     const dealt = applyDamage(state, t, Math.round(dmg), ownerId, x, y);
     if (ownerId >= 0 && ownerId !== t.id) shotDamage += dealt;
-    if (attackerHit(ownerId, t)) {
+    // an armour-only hit still counts as a hit
+    if (ownerId >= 0 && ownerId !== t.id && dealt > 0) {
       const o = state.tanks[ownerId];
       if (o) o.hits++;
     }
@@ -873,11 +926,6 @@ function explode(
       }
     }
   }
-}
-
-function attackerHit(ownerId: number, target: Tank): boolean {
-  const owner = ownerId >= 0 ? ownerId : -1;
-  return owner !== target.id && target.hp < target.maxHp;
 }
 
 function rememberTrail(state: GameState, p: Projectile): void {
@@ -1259,6 +1307,8 @@ function stepSim(state: GameState, h: number): void {
       }
     }
     checkVictory(state);
+    // a lethal fall/barrel while driving must not leave a dead tank in control
+    if (!state.winner && !currentTank(state).alive) nextTurn(state);
     return;
   }
 

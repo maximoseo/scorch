@@ -374,7 +374,7 @@ function showTanks(): void {
       </button>`;
   }).join('');
   const paints = PAINTS.map((p) => `<button class="paint-dot ${campaign.paint === p.hex ? 'active' : ''}" style="--pc:${p.hex}" data-action="pick-paint" data-p="${p.hex}" aria-label="${settings.lang === 'he' ? p.he : p.en}"></button>`).join('');
-  showOverlay(`
+  showOverlay('tanks', `
     <div class="panel">
       <div class="sheet-head"><h2>${t('tank.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('common.close')}</button></div>
       <div class="tank-grid">${cards}</div>
@@ -663,7 +663,8 @@ function setupPointerInput(canvas: HTMLCanvasElement): void {
 function canControl(): boolean {
   if (!state || !refs || paused || resultShown) return false;
   if (state.phase !== 'aim') return false;
-  return currentTank(state).human;
+  const t = currentTank(state);
+  return t.human && t.alive;
 }
 
 function turnKey(st: GameState): string {
@@ -767,7 +768,8 @@ function renderStrip(): void {
 
 /* ------------------------------------------------------------- overlays */
 
-function showOverlay(html: string, center = false): void {
+function showOverlay(kind: OverlayKind, html: string, center = false): void {
+  overlayKind = kind;
   overlayRoot().innerHTML = `<div class="overlay ${center ? 'center' : ''}" data-overlay="1">${html}</div>`;
 }
 
@@ -786,12 +788,12 @@ function showWeapons(): void {
       <div class="wc-name">${name}</div><div class="wc-bar" style="--wc:${def.color}"></div><div class="wc-desc">${desc}</div>
     </button>`;
   }).join('');
-  showOverlay(`<div class="panel"><div class="sheet-head"><h2>${t('weapon.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('weapon.close')}</button></div><div class="weapon-grid">${cards}</div></div>`);
+  showOverlay('weapons', `<div class="panel"><div class="sheet-head"><h2>${t('weapon.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('weapon.close')}</button></div><div class="weapon-grid">${cards}</div></div>`);
 }
 
 function showPause(): void {
   overlayKind = 'pause';
-  showOverlay(`<div class="panel"><h2 style="text-align:center">${t('battle.paused')}</h2><div class="result-actions">
+  showOverlay('pause', `<div class="panel"><h2 style="text-align:center">${t('battle.paused')}</h2><div class="result-actions">
     <button class="btn btn-hot btn-block" data-action="resume">${t('battle.resume')}</button>
     <button class="btn btn-ghost btn-block" data-action="restart-battle">${t('battle.restart')}</button>
     <button class="btn btn-ghost btn-block" data-action="settings">${t('menu.settings')}</button>
@@ -816,7 +818,7 @@ function settingsHTML(): string {
 }
 function showSettings(): void {
   overlayKind = 'settings';
-  showOverlay(settingsHTML(), true);
+  showOverlay('settings', settingsHTML(), true);
   overlayRoot().querySelectorAll('[data-vol]').forEach((el) => {
     el.addEventListener('input', () => {
       const input = el as HTMLInputElement;
@@ -831,7 +833,7 @@ function showSettings(): void {
 
 function showHowto(): void {
   const items = ['howto.1', 'howto.2', 'howto.3', 'howto.4', 'howto.5'].map((k, i) => `<li><span class="num">${i + 1}</span><span>${t(k)}</span></li>`).join('');
-  showOverlay(`<div class="panel"><div class="sheet-head"><h2>${t('howto.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('settings.close')}</button></div><ul class="howto-list">${items}</ul><button class="btn btn-primary btn-block" data-action="close-overlay">${t('howto.close')}</button></div>`, true);
+  showOverlay('howto', `<div class="panel"><div class="sheet-head"><h2>${t('howto.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('settings.close')}</button></div><ul class="howto-list">${items}</ul><button class="btn btn-primary btn-block" data-action="close-overlay">${t('howto.close')}</button></div>`, true);
 }
 
 function showResult(): void {
@@ -905,7 +907,7 @@ function showResult(): void {
   const nextAction = isCampaign && st.winner === 'player' && !campaign.done ? 'result-next' : isCampaign && st.winner === 'player' ? 'open-campaign' : 'result-rematch';
   const starRow = isCampaign && st.winner === 'player' ? `<div class="result-stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>` : '';
 
-  showOverlay(`
+  showOverlay('result', `
     <div class="panel">
       <div class="result-title ${titleClass}">${t(titleKey)}</div>
       <div class="result-sub">${sub}</div>
@@ -935,7 +937,7 @@ function showTutorialStep(): void {
   if (tutorialStep < 0 || tutorialStep >= TUTORIAL_KEYS.length) return;
   overlayKind = 'tutorial';
   if (tutorialStep === 2) tutorialTimer.schedule(() => { if (tutorialStep === 2) { tutorialStep = 3; showTutorialStep(); } }, 2200);
-  showOverlay(`
+  showOverlay('tutorial', `
     <div class="panel tutorial-card">
       <div class="tutorial-step"><bdi dir="ltr">${tutorialStep + 1}/${TUTORIAL_KEYS.length}</bdi></div>
       <p>${t(TUTORIAL_KEYS[tutorialStep]!)}</p>
@@ -1101,13 +1103,14 @@ function handleAction(action: string, el: HTMLElement): void {
         arena: quickArena,
         wind: quickWind,
         teams: quickTeams,
-        enemyCount: quickMode === 'rumble' ? quickTanks - 1 : 1,
+        // teams mode adds an ally, so subtract it from the enemy count
+        enemyCount: quickMode === 'rumble' ? (quickTeams ? quickTanks - 2 : quickTanks - 1) : 1,
       });
       break;
     case 'open-hotseat':
       synth.click();
       overlayKind = 'hotseat';
-      showOverlay(`<div class="panel"><div class="sheet-head"><h2>${t('menu.hotseat')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('common.close')}</button></div>
+      showOverlay('hotseat', `<div class="panel"><div class="sheet-head"><h2>${t('menu.hotseat')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('common.close')}</button></div>
         <p class="panel-sub">${t('menu.hotseat.desc')}</p>
         <div class="field-label">${t('mode.players')}</div>
         <div class="chips">${[2, 3, 4].map((n) => `<button class="chip ${hotseatPlayers === n ? 'active' : ''}" data-action="hotseat-pick" data-n="${n}">${n}</button>`).join('')}</div>
@@ -1604,7 +1607,7 @@ function showUpdateDialog(m: VersionManifest): void {
     .join('');
   const author = typeof m.author === 'string' ? escapeHtml(m.author) : '';
   const versionName = escapeHtml(m.versionName);
-  showOverlay(`
+  showOverlay('update', `
     <div class="panel">
       <div class="sheet-head"><h2>${t('update.title')}</h2><span class="pill amber">${t('update.inApp')}</span></div>
       <p class="panel-sub">${t('update.version', { v: versionName, c: m.versionCode })}${author ? ` · ${author}` : ''}</p>
@@ -1617,7 +1620,7 @@ function showUpdateDialog(m: VersionManifest): void {
 }
 
 function showUpdateError(reason: string): void {
-  showOverlay(`
+  showOverlay('update', `
     <div class="panel">
       <div class="sheet-head"><h2>${t('update.title')}</h2></div>
       <p class="panel-sub">${t('update.failed', { reason: escapeHtml(reason) })}</p>
@@ -1663,8 +1666,7 @@ function presentWebUpdate(): void {
     return;
   }
   webTimer.cancel();
-  overlayKind = 'update';
-  showOverlay(`
+  showOverlay('update', `
     <div class="panel">
       <div class="sheet-head"><h2>${t('update.webReload')}</h2><span class="pill amber"><bdi dir="ltr">v${escapeHtml(pendingWebVersion)}</bdi></span></div>
       <div class="result-actions">
@@ -1688,9 +1690,8 @@ function checkWebUpdate(): void {
 }
 
 function showWhatsNew(): void {
-  overlayKind = 'whatsnew';
   const items = WHATS_NEW[settings.lang].map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`).join('');
-  showOverlay(`
+  showOverlay('whatsnew', `
     <div class="panel">
       <div class="sheet-head"><h2>${t('whatsnew.title', { v: APP_VERSION })}</h2><span class="pill amber"><bdi dir="ltr">v${APP_VERSION}</bdi></span></div>
       <p class="panel-sub">${t('whatsnew.sub')}</p>

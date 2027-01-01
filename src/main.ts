@@ -1254,9 +1254,11 @@ function handleAction(action: string, el: HTMLElement): void {
       const bridge = nativeBridge();
       if (!bridge || !pendingUpdate) break;
       const res = bridge.downloadAndInstall(pendingUpdate.apkUrl, pendingUpdate.sha256, pendingUpdate.signerSha256);
-      closeOverlay();
-      if (res && res !== 'ok') showToast(t('update.failed', { reason: String(res) }));
-      else showToast(t('update.downloading'));
+      if (res && res !== 'ok') showUpdateError(String(res));
+      else {
+        closeOverlay();
+        showToast(t('update.downloading'));
+      }
       break;
     }
     case 'update-later':
@@ -1525,12 +1527,25 @@ function showToast(message: string): void {
 /* --------------------------------------------------------------- updates */
 
 function showUpdateDialog(m: VersionManifest): void {
-  const notes = (m.notes ?? []).slice(0, 8).map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`).join('');
+  const notes = (m.notes ?? []).slice(0, 12).map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`).join('');
+  const author = (m as { author?: string }).author;
   showOverlay(`
     <div class="panel">
       <div class="sheet-head"><h2>${t('update.title')}</h2><span class="pill amber">${t('update.inApp')}</span></div>
-      <p class="panel-sub">${t('update.version', { v: m.versionName, c: m.versionCode })}</p>
+      <p class="panel-sub">${t('update.version', { v: m.versionName, c: m.versionCode })}${author ? ` · ${author}` : ''}</p>
       ${notes ? `<ul class="howto-list">${notes}</ul>` : ''}
+      <div class="result-actions">
+        <button class="btn btn-hot btn-block" data-action="update-install">${t('update.install')}</button>
+        <button class="btn btn-ghost btn-block" data-action="update-later">${t('update.later')}</button>
+      </div>
+    </div>`, true);
+}
+
+function showUpdateError(reason: string): void {
+  showOverlay(`
+    <div class="panel">
+      <div class="sheet-head"><h2>${t('update.title')}</h2></div>
+      <p class="panel-sub">${t('update.failed', { reason })}</p>
       <div class="result-actions">
         <button class="btn btn-hot btn-block" data-action="update-install">${t('update.install')}</button>
         <button class="btn btn-ghost btn-block" data-action="update-later">${t('update.later')}</button>

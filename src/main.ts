@@ -15,6 +15,7 @@ import {
   type Tank,
 } from './sim/game';
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from './sim/weapons';
+import { TANK_CLASSES } from './sim/tanks';
 import { APP_VERSION, WHATS_NEW } from './version';
 import { checkForUpdate, nativeBridge, type VersionManifest } from './platform/updater';
 
@@ -25,6 +26,8 @@ interface Settings {
   haptics: boolean;
   guide: boolean;
   reduce?: boolean;
+  musicVol?: number;
+  sfxVol?: number;
 }
 
 interface CampaignSave {
@@ -47,7 +50,7 @@ interface PendingResult {
 
 type Screen = 'menu' | 'campaign' | 'shop' | 'battle';
 
-const DEFAULT_SETTINGS: Settings = { lang: 'he', sound: true, haptics: true, guide: true };
+const DEFAULT_SETTINGS: Settings = { lang: 'he', sound: true, haptics: true, guide: true, musicVol: 0.7, sfxVol: 0.9 };
 const DEFAULT_CAMPAIGN: CampaignSave = {
   stage: 1,
   scrap: 0,
@@ -88,6 +91,7 @@ function saveCampaign(): void {
 const app = document.getElementById('app') as HTMLDivElement;
 const synth = new Synth();
 synth.enabled = settings.sound;
+synth.setVolumes(settings.musicVol ?? 0.7, settings.sfxVol ?? 0.9);
 
 function t(key: string, vars?: Record<string, string | number>): string {
   return translate(settings.lang, key, vars);
@@ -267,6 +271,7 @@ function renderMenu(): void {
   screen = 'menu';
   app.dataset.screen = 'menu';
   app.innerHTML = menuHTML();
+  synth.setMood('menu');
 }
 
 /* --------------------------------------------------------- campaign / shop */
@@ -448,6 +453,7 @@ function clearOverlayOnly(): void {
 
 function renderBattle(): void {
   if (!state) return;
+  synth.setMood('battle');
   app.dataset.screen = 'battle';
   app.innerHTML = `
     <div class="battle dock-side">
@@ -918,7 +924,16 @@ function processEvents(evs: GameEvent[]): void {
   for (const ev of evs) {
     switch (ev.type) {
       case 'fire':
-        synth.fire();
+        synth.fire(ev.weapon);
+        break;
+      case 'drive':
+        synth.drive();
+        break;
+      case 'cratePickup':
+        synth.pickup();
+        break;
+      case 'emp':
+        synth.shield();
         break;
       case 'explode':
         synth.explode(ev.radius, ev.weapon);
@@ -1310,6 +1325,10 @@ function frame(ts: number): void {
     const evs = state.events.splice(0);
     renderer.handleEvents(evs, state);
     processEvents(evs);
+    const cur = currentTank(state);
+    const throttle = Math.min(1, Math.abs(cur.driveVel) / TANK_CLASSES[cur.cls].speed);
+    synth.setEngine(paused ? 0 : throttle, Math.abs(cur.driveVel));
+    synth.setWind(state.wind);
     syncBattleUi();
     renderer.draw(state, {
       preview: settings.guide,
@@ -1415,12 +1434,21 @@ winHooks.__scorchBack = () => {
   return false;
 };
 winHooks.__scorchBackground = () => {
+  synth.suspend();
   if (screen === 'battle' && state && !paused && !resultShown && state.phase !== 'over') {
     paused = true;
     showPause();
     syncBattleUi(true);
   }
 };
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    synth.suspend();
+  } else {
+    synth.resume();
+  }
+});
 
 applyLang();
 renderMenu();

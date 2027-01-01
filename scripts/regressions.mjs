@@ -173,7 +173,12 @@ for (const dir of ['rtl', 'ltr']) {
     if (dir === 'ltr') await click('lang-toggle');
     await resume(page, battle());
     await click('toggle-sliders');
-    await aim(page, { angle: 45, power: 55 });
+    const order = await page.evaluate(() => {
+      const left = selector => document.querySelector(selector).getBoundingClientRect().left;
+      return ['input', 'val'].map(attr => left('[data-' + attr + '=angle]') < left('[data-' + attr + '=power]'));
+    });
+    assert.equal(order[0], order[1], 'Angle and power must stay in the same order as the readouts');
+    await aim(page, { angle: 36, power: 64 });
     const png = await page.screenshot({ path: AFTER + '/sliders-' + dir + '.png' });
     // Sample both sides of each thumb so a missing gradient also fails the test.
     const pixels = await page.evaluate(async data => {
@@ -196,7 +201,7 @@ for (const dir of ['rtl', 'ltr']) {
     for (const samples of pixels) assert.deepEqual(samples, [dir === 'ltr', dir === 'rtl']);
     const fills = () => page.locator('.sliders input').evaluateAll(inputs =>
       inputs.map(el => [getComputedStyle(el).direction, parseFloat(getComputedStyle(el).getPropertyValue('--fill'))]));
-    assert.deepEqual(await fills(), [[dir, 50], [dir, 50]]);
+    assert.deepEqual(await fills(), [[dir, 40], [dir, 60]]);
     await aim(page, { angle: 90, power: 10 });
     assert.deepEqual(await fills(), [[dir, 100], [dir, 0]]);
     await page.locator('[data-input="angle"]').press(dir === 'rtl' ? 'ArrowRight' : 'ArrowLeft');

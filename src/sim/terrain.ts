@@ -210,27 +210,34 @@ export class Terrain {
   }
 }
 
-/** Pick well-spaced starting x positions for the given count. */
+/**
+ * Reserve space for the remaining seats before placing each tank. Moving two
+ * independent spawns to the same bridge end can otherwise stack their hulls.
+ */
 export function spawnPositions(count: number, terrain: Terrain, rng: () => number): number[] {
-  const positions: number[] = [];
-  const margin = 70;
-  for (let i = 0; i < count; i++) {
-    let bestX = margin;
-    let bestY = -1;
-    for (let attempt = 0; attempt < 24; attempt++) {
-      const x = margin + ((WORLD.w - margin * 2) * (i + 0.5)) / count + (rng() - 0.5) * 90;
-      const cx = Math.max(margin, Math.min(WORLD.w - margin, x));
-      const tooClose = positions.some((p) => Math.abs(p - cx) < 150);
-      if (tooClose) continue;
-      const y = terrain.y(cx);
-      if (y < 560 && y > 200) {
-        bestX = cx;
-        bestY = y;
-        break;
-      }
-    }
-    positions.push(bestX);
-    void bestY;
+  const hazards = [...terrain.bridges, ...terrain.lava];
+  const safe: number[] = [];
+  for (let x = 40; x <= WORLD.w - 40; x += WORLD.step) {
+    if (hazards.every(h => x < h.x0 - 32 || x > h.x1 + 32)) safe.push(x);
   }
-  return positions;
+  const ideals = Array.from({ length: count }, (_, i) =>
+    70 + (WORLD.w - 140) * (i + 0.5) / count + (rng() - 0.5) * 90);
+  for (let gap = 150; gap >= 80; gap -= 10) {
+    const limits: number[] = [];
+    for (let i = safe.length - 1; i >= 0 && limits.length < count; i--) {
+      const x = safe[i]!;
+      if (!limits.length || x <= limits[0]! - gap) limits.unshift(x);
+    }
+    if (limits.length < count) continue;
+    let minX = 0;
+    return ideals.map((ideal, i) => {
+      let best = limits[i]!;
+      for (const x of safe) {
+        if (x >= minX && x <= limits[i]! && Math.abs(x - ideal) < Math.abs(best - ideal)) best = x;
+      }
+      minX = best + gap;
+      return best;
+    });
+  }
+  throw new Error('Arena cannot fit the requested tanks');
 }

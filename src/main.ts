@@ -21,7 +21,7 @@ import { WEAPONS, WEAPON_ORDER, type WeaponId } from './sim/weapons';
 import { TANK_CLASSES, TANK_CLASS_ORDER, classUnlocked, PAINTS, CALLSIGNS_EN, CALLSIGNS_HE, type TankClassId } from './sim/tanks';
 import { ARENAS, ARENA_ORDER, type ArenaId } from './sim/arenas';
 import { migrateCampaignSave, stageStars, resetCampaignProgress, type CampaignSave } from './sim/save';
-import { backAction, repeatOptions, tutorialAdvance, SingleTimer, type OverlayKind } from './platform/uiLogic';
+import { backAction, quickRoster, repeatOptions, tutorialAdvance, SingleTimer, type OverlayKind } from './platform/uiLogic';
 import { APP_VERSION, WHATS_NEW } from './version';
 import { checkForUpdate, nativeBridge, type VersionManifest } from './platform/updater';
 import { escapeHtml, pickUpdateNotes, canPresentUpdate } from './platform/updateFormat';
@@ -369,7 +369,7 @@ function showTanks(): void {
       <button class="tank-card ${selected ? 'active' : ''}" data-action="pick-class" data-c="${c}" ${unlocked ? '' : 'disabled'}>
         <strong>${name}</strong>
         <small>${unlocked ? desc : t('tank.locked', { n: def.unlockWins })}</small>
-        <span class="tank-stats">${t('tank.stats', { hp: def.maxHp, fuel: def.fuel, dmg: def.damageMul })}</span>
+        <span class="tank-stats">${t('tank.stats', { hp: def.maxHp, armor: def.armor, fuel: def.fuel, dmg: def.damageMul })}</span>
         ${selected ? `<span class="pill teal">${t('tank.selected')}</span>` : ''}
       </button>`;
   }).join('');
@@ -1102,9 +1102,7 @@ function handleAction(action: string, el: HTMLElement): void {
         stage: 4,
         arena: quickArena,
         wind: quickWind,
-        teams: quickTeams,
-        // teams mode adds an ally, so subtract it from the enemy count
-        enemyCount: quickMode === 'rumble' ? (quickTeams ? quickTanks - 2 : quickTanks - 1) : 1,
+        ...quickRoster(quickMode, quickTanks, quickTeams),
       });
       break;
     case 'open-hotseat':

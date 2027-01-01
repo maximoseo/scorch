@@ -54,6 +54,11 @@ export function backAction(ctx: BackContext): BackAction {
   }
 }
 
+export function quickRoster(mode: 'duel' | 'rumble', count: number, teamPlay: boolean) {
+  const teams = mode === 'rumble' && count === 4 && teamPlay;
+  return { teams, enemyCount: mode === 'duel' ? 1 : count - 1 - Number(teams) };
+}
+
 /** Options to recreate the SAME battle (rematch/restart must not change it). */
 export function repeatOptions(state: GameState): RepeatOptions {
   const enemies = state.tanks.filter((t) => !t.human && t.team !== 0).length;

@@ -1,4 +1,5 @@
-import { DEG, barrelTip, clamp, launchSpeed } from './ballistics';
+import { TANK_CLASSES, type TankClassId } from './tanks';
+import { airstrikeBombs, launchVelocity, predictImpactX, rebound, DEG, barrelTip, clamp, launchSpeed } from './ballistics';
 import { WORLD } from './terrain';
 import { isUnlocked, type WeaponId } from './weapons';
 
@@ -18,7 +19,7 @@ export interface AiTank {
   team?: number;
   fuel?: number;
   emp?: number;
-  cls?: string;
+  cls?: TankClassId;
   aiMemory?: { dx: number; dy: number } | null;
 }
 
@@ -55,48 +56,36 @@ export function simulateShot(
   weapon: WeaponId,
   target: AiTank,
 ): number {
-  const a = clamp(angle, 0, 89) * DEG;
-  // airstrike bombs drop around the baby-shell impact point, not a shell of its own
-  const trajWeapon = weapon === 'airstrike' ? 'baby' : weapon;
-  const sp = launchSpeed(power, trajWeapon);
-  const tip = barrelTip(tank, clamp(angle, 0, 89));
-  let x = tip.x;
-  let y = tip.y;
-  let vx = tank.facing * Math.cos(a) * sp;
-  let vy = -Math.sin(a) * sp;
-  const dt = 1 / 90;
-  const targetY = target.y - 14;
-  let lastDist = Math.hypot(x - target.x, y - targetY);
-  let bounces = 0;
-  for (let i = 0; i < 900; i++) {
-    vy += WORLD.gravity * dt;
-    vx += world.wind * WORLD.windAccel * dt;
-    x += vx * dt;
-    y += vy * dt;
-    if (x < -80 || x > WORLD.w + 80 || y > WORLD.h + 160) {
-      return Math.min(lastDist, 1200) + 400;
-    }
-    for (const t of world.tanks) {
-      if (!t.alive) continue;
-      const d = Math.hypot(t.x - x, t.y - 14 - y);
-      if (t.id === tank.id && i < 8) continue;
-      if (d < 18) return t.id === target.id ? 0 : 220;
-    }
-    if (y >= world.terrain.y(x)) {
-      // bouncer keeps bouncing (up to 3) before it detonates
-      if (weapon === 'bouncer' && bounces < 3) {
-        bounces++;
-        y = world.terrain.y(x) - 2;
-        vy = -Math.abs(vy) * 0.55;
-        vx *= 0.8;
-        continue;
+  const launches = weapon === 'airstrike'
+    ? airstrikeBombs(predictImpactX(world, { ...tank, angle, power }), tank.facing)
+    : [launchVelocity(tank, angle, power, weapon)];
+  let miss = Infinity;
+  for (const launch of launches) {
+    const p = { ...launch, bounces: 0 };
+    const h = 1 / 240;
+    for (let age = h; age <= 10; age += h) {
+      p.vy += WORLD.gravity * h;
+      p.vx += world.wind * WORLD.windAccel * h;
+      p.x += p.vx * h;
+      p.y += p.vy * h;
+      if (p.x < -80 || p.x > WORLD.w + 80 || p.y > WORLD.h + 260) break;
+      if (age > 0.22) {
+        const hit = world.tanks.find(t => t.alive && (t.id !== tank.id || age >= 0.4)
+          && Math.hypot(t.x - p.x, t.y - 14 - p.y) < 19 * TANK_CLASSES[t.cls ?? 'standard'].size);
+        if (hit?.id === target.id) return 0;
+        if (hit || world.barrels?.some(b => b.alive && Math.hypot(b.x - p.x, b.y - 8 - p.y) < 16)) {
+          miss = Math.min(miss, Math.hypot(p.x - target.x, p.y - target.y + 14));
+          break;
+        }
       }
-      const surfaceDist = Math.hypot(x - target.x, world.terrain.y(x) - 14 - targetY);
-      return Math.min(surfaceDist, Math.hypot(x - target.x, y - targetY));
+      const ground = world.terrain.y(p.x);
+      if (p.y < ground - 2) continue;
+      if (weapon === 'bouncer' && rebound(p, ground)) continue;
+      miss = Math.min(miss, Math.hypot(p.x - target.x, ground - target.y));
+      break;
     }
-    lastDist = Math.hypot(x - target.x, y - targetY);
   }
-  return lastDist + 200;
+  return Math.min(miss, 2000);
 }
 
 function foesOf(world: AiWorld, tank: AiTank): AiTank[] {
@@ -187,9 +176,9 @@ function simulateGround(
   power: number,
   weapon: WeaponId,
 ): { x: number; y: number } | null {
-  const a = clamp(angle, 0, 89) * DEG;
+  const a = clamp(angle, 0, 90) * DEG;
   const sp = launchSpeed(power, weapon);
-  const tip = barrelTip(tank, clamp(angle, 0, 89));
+  const tip = barrelTip(tank, clamp(angle, 0, 90));
   let x = tip.x;
   let y = tip.y;
   let vx = tank.facing * Math.cos(a) * sp;
@@ -218,7 +207,7 @@ function searchBest(
   const aimY = target.y - (mem ? clamp(mem.dy, -80, 80) * 0.35 : 0);
   const virtual: AiTank = { ...target, x: aimX, y: aimY };
   const score = (angle: number, power: number): number => {
-    if (mem) {
+    if (mem && weapon !== 'bouncer' && weapon !== 'airstrike') {
       const g = simulateGround(world, tank, angle, power, weapon);
       if (!g) return 2000;
       return Math.hypot(g.x - aimX, (g.y - aimY) * 0.4);

@@ -1,6 +1,6 @@
 import { chooseAiShot, planAiDrive, type AiTank, type AiWorld } from './ai';
 import { ARENAS, type ArenaId } from './arenas';
-import { barrelTip, clamp, launchSpeed, DEG } from './ballistics';
+import { airstrikeBombs, predictImpactX, rebound, barrelTip, clamp, launchSpeed, DEG } from './ballistics';
 import { gauss, hashSeed, makeRng, rngFromState, randRange, type StatefulRng } from './rng';
 import { CALLSIGNS_EN, TANK_CLASSES, type TankClassId } from './tanks';
 import { Terrain, WORLD, spawnPositions, type Bridge, type LavaPool } from './terrain';
@@ -160,6 +160,7 @@ export interface GameState {
   crates: Crate[];
   barrels: Barrel[];
   airstrike: { x: number; dir: 1 | -1; t: number } | null;
+  shotDamage: number;
   lastImpact: { x: number; y: number; owner: number } | null;
   winner: Winner | null;
   winnerTank: number | null;
@@ -289,69 +290,10 @@ export function createBattle(opts: BattleOptions): GameState {
   const windStrength = opts.windStrength ?? 'normal';
   const teams = !!opts.teams && mode === 'rumble' && enemyCount >= 2;
 
+  if (teams) enemyCount = 2; // also normalize older 2v2 rematches with three enemies
   const terrain = Terrain.generate(seed, arena);
   const total = mode === 'hotseat' ? hotseatPlayers : 1 + enemyCount + (teams || (mode === 'campaign' && boss) ? 1 : 0);
-  const slots = spawnPositions(total, terrain, rng).sort((a, b) => a - b);
-  // never start a tank on a bridge over a gap or in lava: push to safe ground
-  const offBridge = (x: number): number => {
-    for (const b of terrain.bridges) {
-      if (x > b.x0 - 60 && x < b.x1 + 60) {
-        const left = b.x0 - 70;
-        const right = b.x1 + 70;
-        x = Math.abs(x - left) < Math.abs(x - right) ? left : right;
-        x = clamp(x, 40, WORLD.w - 40);
-      }
-    }
-    for (const l of terrain.lava) {
-      if (x > l.x0 - 30 && x < l.x1 + 30) {
-        const left = l.x0 - 40;
-        const right = l.x1 + 40;
-        x = Math.abs(x - left) < Math.abs(x - right) ? left : right;
-        x = clamp(x, 40, WORLD.w - 40);
-      }
-    }
-    return x;
-  };
-  // collect every safe spot (off bridges/lava, sane ground), then spread the
-  // tanks with farthest-point sampling so they never start overlapping
-  const onBridge = (x: number) => terrain.bridges.some((b) => x >= b.x0 - 30 && x <= b.x1 + 30);
-  const cands: number[] = [];
-  for (let x = 40; x <= WORLD.w - 40; x += 5) {
-    const c = offBridge(x);
-    if (!terrain.inLava(c) && !onBridge(c) && terrain.y(c) < 560 && terrain.y(c) > 150) {
-      if (cands.length === 0 || c - cands[cands.length - 1]! >= 5) cands.push(c);
-    }
-  }
-  const n = slots.length;
-  const placed: number[] = [];
-  if (cands.length >= n) {
-    for (let i = 0; i < n; i++) {
-      const ideal = 60 + ((i + 0.5) * (WORLD.w - 120)) / n;
-      let best = cands[0]!;
-      let bestScore = -Infinity;
-      for (const c of cands) {
-        if (placed.length === 0) {
-          const score = -Math.abs(c - ideal);
-          if (score > bestScore) {
-            bestScore = score;
-            best = c;
-          }
-        } else {
-          // pure farthest-point: maximize the minimum gap to placed tanks
-          const minD = Math.min(...placed.map((p) => Math.abs(p - c)));
-          if (minD > bestScore) {
-            bestScore = minD;
-            best = c;
-          }
-        }
-      }
-      placed.push(best);
-    }
-    placed.sort((a, b) => a - b);
-    for (let i = 0; i < n; i++) slots[i] = placed[i]!;
-  } else {
-    for (let i = 0; i < n; i++) slots[i] = offBridge(slots[i]!);
-  }
+  const slots = spawnPositions(total, terrain, rng);
 
   const tanks: Tank[] = [];
   const diff = DIFFICULTIES[difficulty];
@@ -386,8 +328,8 @@ export function createBattle(opts: BattleOptions): GameState {
       power: 60,
       hp: cd.maxHp,
       maxHp: cd.maxHp,
-      armor: 0,
-      maxArmor: 0,
+      armor: cd.armor,
+      maxArmor: cd.armor,
       alive: true,
       shield: false,
       emp: 0,
@@ -429,7 +371,7 @@ export function createBattle(opts: BattleOptions): GameState {
       const isAlly = (teams || (mode === 'campaign' && boss)) && enemyI === enemyCount;
       if (isAlly) {
         tanks.push(
-          makeTank(tanks.length + 1, slots[s]!, false, 0, 'standard', '#5aa8ff', 1, 'ALLY', buildAmmo(stage)),
+          makeTank(tanks.length + 1, slots[s]!, false, 0, 'standard', playerPaint === '#5aa8ff' ? PLAYER_COLOR : '#5aa8ff', tanks.length + 1, 'ALLY', buildAmmo(stage)),
         );
       } else {
         const cls = boss && enemyI === 0 ? 'heavy' : ENEMY_CLASSES[enemyI % ENEMY_CLASSES.length]!;
@@ -540,6 +482,7 @@ export function createBattle(opts: BattleOptions): GameState {
     crates: [],
     barrels,
     airstrike: null,
+    shotDamage: 0,
     lastImpact: null,
     winner: null,
     winnerTank: null,
@@ -641,27 +584,6 @@ function nextTurn(state: GameState): void {
   checkVictory(state);
 }
 
-/** Predict where a standard shell at the tank's current aim would land. */
-export function predictImpactX(state: GameState, t: Tank): number {
-  const a = clamp(t.angle, 0, 89) * DEG;
-  const sp = launchSpeed(t.power, 'baby');
-  const tip = barrelTip(t, t.angle);
-  let x = tip.x;
-  let y = tip.y;
-  let vx = t.facing * Math.cos(a) * sp;
-  let vy = -Math.sin(a) * sp;
-  const h = 1 / 90;
-  for (let i = 0; i < 900; i++) {
-    vy += WORLD.gravity * h;
-    vx += state.wind * WORLD.windAccel * h;
-    x += vx * h;
-    y += vy * h;
-    if (x < -80 || x > WORLD.w + 80 || y > WORLD.h + 200) return clamp(x, 40, WORLD.w - 40);
-    if (y >= state.terrain.y(x)) return x;
-  }
-  return clamp(x, 40, WORLD.w - 40);
-}
-
 export function fireWeapon(
   state: GameState,
   opts: { angle?: number; power?: number; weapon?: WeaponId; facing?: 1 | -1 } = {},
@@ -670,7 +592,7 @@ export function fireWeapon(
   const t = currentTank(state);
   if (!t.alive) return false;
   if (opts.facing) t.facing = opts.facing;
-  if (opts.angle !== undefined) t.angle = clamp(Math.round(opts.angle), 0, 89);
+  if (opts.angle !== undefined) t.angle = clamp(Math.round(opts.angle), 0, 90);
   if (opts.power !== undefined) t.power = clamp(Math.round(opts.power), 10, 100);
   const weapon = opts.weapon ?? t.weapon;
   if (weapon !== 'baby' && weapon !== 'shield' && (t.ammo[weapon] ?? 0) <= 0) return false;
@@ -681,6 +603,7 @@ export function fireWeapon(
   t.driveDir = 0;
   t.driveVel = 0;
   t.aiDrive = null;
+  state.shotDamage = 0;
   state.lastImpact = null; // each shot learns from its own impact only
 
   if (weapon === 'shield') {
@@ -721,7 +644,7 @@ export function fireWeapon(
 
   if (t.ammo[weapon] !== Infinity) t.ammo[weapon] -= 1;
   t.shots++;
-  const a = clamp(t.angle, 0, 89) * DEG;
+  const a = clamp(t.angle, 0, 90) * DEG;
   const sp = launchSpeed(t.power, weapon);
   const tip = barrelTip(t, t.angle);
   const projectile: Projectile = {
@@ -801,12 +724,13 @@ function applyDamage(
     tank.armor -= absorbed;
     dmg -= absorbed;
   }
-  tank.hp = Math.max(0, tank.hp - dmg);
+  dmg = Math.min(tank.hp, dmg);
+  tank.hp -= dmg;
   const killed = tank.hp <= 0;
   emit(state, { type: 'damage', tankId: tank.id, amount: dmg + absorbed, x, y, killed });
   if (attackerId >= 0 && attackerId !== tank.id) {
     const attacker = state.tanks[attackerId];
-    if (attacker) {
+    if (attacker && attacker.team !== tank.team) {
       attacker.damage += dmg + absorbed;
       if (killed) attacker.kills++;
     }
@@ -876,7 +800,6 @@ function explode(
     emit(state, { type: 'split', x, y, count: 3 });
   }
 
-  let shotDamage = 0;
   for (const t of state.tanks) {
     if (!t.alive) continue;
     const tx = t.x;
@@ -888,14 +811,13 @@ function explode(
     if (dmg < 1) continue;
     if (ownerId >= 0 && ownerId === t.id) dmg *= 0.6;
     const dealt = applyDamage(state, t, Math.round(dmg), ownerId, x, y);
-    if (ownerId >= 0 && ownerId !== t.id) shotDamage += dealt;
-    // an armour-only hit still counts as a hit
-    if (ownerId >= 0 && ownerId !== t.id && dealt > 0) {
-      const o = state.tanks[ownerId];
-      if (o) o.hits++;
+    // Count a successful shot once, even when several warheads hit armour.
+    if (owner && owner.team !== t.team && dealt > 0 && state.phase === 'flying') {
+      if (!state.shotDamage) owner.hits++;
+      state.shotDamage += dealt;
+      owner.bestShot = Math.max(owner.bestShot, state.shotDamage);
     }
   }
-  if (owner && shotDamage > owner.bestShot) owner.bestShot = shotDamage;
 
   // The tower takes blast damage too.
   if (state.tower && state.tower.hp > 0) {
@@ -1061,11 +983,7 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
       p.y = ty;
       return true;
     }
-    if (def.kind === 'bouncer' && p.bounces < 3) {
-      p.bounces++;
-      p.y = ty - 2;
-      p.vy = -Math.abs(p.vy) * 0.55;
-      p.vx *= 0.8;
+    if (def.kind === 'bouncer' && rebound(p, ty)) {
       emit(state, { type: 'bounce', x: p.x, y: ty });
       return true;
     }
@@ -1318,10 +1236,9 @@ function stepSim(state: GameState, h: number): void {
     if (state.airstrike.t <= 0) {
       const { x, dir } = state.airstrike;
       state.airstrike = null;
-      for (const off of [-105, -35, 35, 105]) {
-        state.extra.push(
-          spawnProjectile(state, state.tanks[state.order[state.turnIndex]!]!.id, 'missile', clamp(x + off, 20, WORLD.w - 20), 24, dir * 30, 60, { small: true }),
-        );
+      for (const bomb of airstrikeBombs(x, dir)) {
+        state.extra.push(spawnProjectile(state, currentTank(state).id, 'missile',
+          bomb.x, bomb.y, bomb.vx, bomb.vy, { small: true }));
       }
     }
   }
@@ -1368,7 +1285,7 @@ function stepSim(state: GameState, h: number): void {
 export function previewArc(state: GameState, points?: number): Array<{ x: number; y: number }> {
   const t = currentTank(state);
   const n = points ?? Math.max(6, Math.round(DIFFICULTIES[state.difficulty].preview * 30));
-  const a = clamp(t.angle, 0, 89) * DEG;
+  const a = clamp(t.angle, 0, 90) * DEG;
   const sp = launchSpeed(t.power, t.weapon === 'shield' || t.weapon === 'emp' ? 'baby' : t.weapon);
   const tip = barrelTip(t, t.angle);
   let x = tip.x;
@@ -1487,6 +1404,7 @@ export function deserializeBattle(data: SavedBattle): GameState {
     crates: data.crates,
     barrels: data.barrels,
     airstrike: null,
+    shotDamage: 0,
     lastImpact: null,
     winner: null,
     winnerTank: null,

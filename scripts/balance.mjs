@@ -43,6 +43,8 @@ for (let seed = 1; seed <= N; seed++) {
     const cd = TANK_CLASSES[t.cls];
     t.maxHp = cd.maxHp;
     t.hp = cd.maxHp;
+    t.armor = t.maxArmor = cd.armor;
+    if (t.cls === 'engineer') t.ammo.shield = Math.max(2, t.ammo.shield);
     t.fuel = cd.fuel;
     t.fuelMax = cd.fuel;
     classGames[t.cls] = (classGames[t.cls] ?? 0) + 1;

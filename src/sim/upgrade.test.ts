@@ -143,6 +143,11 @@ describe('driving', () => {
     run(s, 1.2); // between -> enemy turn begins
     expect(currentTank(s).human).toBe(false);
     expect(currentTank(s).fuel).toBe(0);
+    const x = foe.x;
+    foe.human = true;
+    foe.driveDir = 1;
+    run(s, 0.4);
+    expect(foe.x).toBe(x);
   });
 });
 
@@ -219,6 +224,8 @@ describe('new weapons', () => {
 describe('battlefield events', () => {
   it('crates parachute in on later turns and can be picked up', () => {
     const s = flatBattle(60);
+    // A random EMP on turn two disables driving on the pickup turn.
+    s.tanks[1]!.ammo.emp = 0;
     for (const t of s.tanks) {
       t.maxHp = 500;
       t.hp = 500;
@@ -235,12 +242,17 @@ describe('battlefield events', () => {
     expect(dropped).toBe(true);
     // Force a landed repair crate onto the player and drive over it.
     const me = currentTank(s);
-    if (!me.human || s.phase === 'over') return;
+    expect(me.human).toBe(true);
+    expect(s.phase).toBe('aim');
+    expect(me.fuel).toBeGreaterThan(0);
+    const before = me.x;
     me.hp = 50;
     s.crates.push({ id: 999, kind: 'repair', x: me.x + 12, y: me.y - 8, vy: 0, landed: true });
     me.driveDir = 1;
     run(s, 0.4);
-    expect(me.hp).toBeGreaterThan(50);
+    expect(me.x).toBeGreaterThan(before);
+    expect(me.hp).toBe(78);
+    expect(s.crates.some(c => c.id === 999)).toBe(false);
     expect(s.events.some((e) => e.type === 'cratePickup' && e.kind === 'repair')).toBe(true);
   });
 
@@ -333,7 +345,7 @@ describe('campaign', () => {
 
   it('boss battles field an armoured boss and an ally', () => {
     const s = createBattle({ mode: 'campaign', stage: 4, seed: 95 });
-    const boss = s.tanks.find((t) => t.armor > 0)!;
+    const boss = s.tanks.find((t) => t.team !== 0 && t.armor > 0)!;
     expect(boss).toBeTruthy();
     expect(boss.maxHp).toBeGreaterThanOrEqual(210);
     expect(boss.shield).toBe(true);

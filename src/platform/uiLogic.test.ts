@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { backAction, repeatOptions, tutorialAdvance, SingleTimer } from './uiLogic';
+import { backAction, quickRoster, repeatOptions, tutorialAdvance, SingleTimer } from './uiLogic';
 import { resetCampaignProgress, type CampaignSave } from '../sim/save';
 import { createBattle } from '../sim/game';
 
@@ -41,12 +41,29 @@ describe('backAction', () => {
 });
 
 describe('repeatOptions', () => {
+  it('keeps every quick roster size and only enables teams for four-seat rumble', () => {
+    for (const mode of ['duel', 'rumble'] as const) for (const count of [2, 3, 4]) {
+      for (const selected of [true, false]) {
+        const s = createBattle({ mode, seed: 2, ...quickRoster(mode, count, selected) });
+        const opts = repeatOptions(s);
+        const again = createBattle({ ...opts, windStrength: opts.wind, seed: 3 });
+        for (const battle of [s, again]) {
+          const size = mode === 'duel' ? 2 : count;
+          expect(battle.tanks).toHaveLength(size);
+          expect(battle.teams).toBe(selected && size === 4);
+          expect(new Set(battle.tanks.map(t => t.marker)).size).toBe(size);
+          expect(new Set(battle.tanks.map(t => t.color)).size).toBe(size);
+        }
+      }
+    }
+  });
   it('keeps wind, teams and enemy count for a 2v2 storm rumble', () => {
     const s = createBattle({ mode: 'rumble', seed: 5, enemyCount: 3, teams: true, windStrength: 'storm', arena: 'snow', difficulty: 'hard' });
     const o = repeatOptions(s);
     expect(o.wind).toBe('storm');
     expect(o.teams).toBe(true);
-    expect(o.enemyCount).toBe(3);
+    expect(s.tanks).toHaveLength(4);
+    expect(o.enemyCount).toBe(2);
     expect(o.arena).toBe('snow');
     expect(o.difficulty).toBe('hard');
   });

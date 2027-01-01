@@ -7,6 +7,7 @@ export interface TankClassDef {
   descHe: string;
   descEn: string;
   maxHp: number;
+  armor: number;
   fuel: number;
   /** Driving speed in world units per second on flat ground. */
   speed: number;
@@ -26,6 +27,7 @@ export const TANK_CLASSES: Record<TankClassId, TankClassDef> = {
     descHe: 'מהירה וזריזה, דלק רב — אבל שריון דק.',
     descEn: 'Fast and nimble with a big fuel tank — thin armour.',
     maxHp: 85,
+    armor: 4,
     fuel: 150,
     speed: 105,
     damageMul: 0.9,
@@ -39,6 +41,7 @@ export const TANK_CLASSES: Record<TankClassId, TankClassDef> = {
     descHe: 'מאוזן בכל: שריון, דלק ונזק.',
     descEn: 'Balanced in everything: armour, fuel and damage.',
     maxHp: 100,
+    armor: 10,
     fuel: 100,
     speed: 80,
     damageMul: 1,
@@ -52,6 +55,7 @@ export const TANK_CLASSES: Record<TankClassId, TankClassDef> = {
     descHe: 'שריון עבה ונזק רב, אבל זוחל ושותה דלק.',
     descEn: 'Thick armour and heavy hits, but slow and thirsty.',
     maxHp: 130,
+    armor: 20,
     fuel: 65,
     speed: 55,
     damageMul: 1.15,
@@ -65,6 +69,7 @@ export const TANK_CLASSES: Record<TankClassId, TankClassDef> = {
     descHe: 'הנזק הגבוה ביותר; פגיעה אחת יכולה להכריע.',
     descEn: 'The highest damage; one good hit can decide it.',
     maxHp: 88,
+    armor: 6,
     fuel: 90,
     speed: 70,
     damageMul: 1.3,
@@ -78,6 +83,7 @@ export const TANK_CLASSES: Record<TankClassId, TankClassDef> = {
     descHe: 'דלק רב, מתקן טוב יותר ומתחיל עם מגן נוסף.',
     descEn: 'Extra fuel, better repairs and a spare shield.',
     maxHp: 108,
+    armor: 12,
     fuel: 120,
     speed: 75,
     damageMul: 0.95,

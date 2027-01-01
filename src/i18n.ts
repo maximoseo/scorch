@@ -187,7 +187,7 @@ export const STRINGS: Dict = {
   'tank.select': { he: 'בחר', en: 'Select' },
   'tank.selected': { he: 'נבחר', en: 'Selected' },
   'tank.paint': { he: 'צבע', en: 'Paint' },
-  'tank.stats': { he: 'חיים {hp} · דלק {fuel} · נזק ×{dmg}', en: 'Health {hp} · Fuel {fuel} · Damage ×{dmg}' },
+  'tank.stats': { he: 'חיים {hp} · שריון {armor} · דלק {fuel} · נזק ×{dmg}', en: 'Health {hp} · Armour {armor} · Fuel {fuel} · Damage ×{dmg}' },
 };
 
 export function translate(lang: Lang, key: string, vars?: Record<string, string | number>): string {

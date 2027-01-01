@@ -367,9 +367,12 @@ class TankView {
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         const m = mesh.material as THREE.MeshStandardMaterial;
-        if (m && m.name === 'Paint') {
+        if (m && (m.name === 'Paint' || m.name === 'PaintLight' || m.name === 'PaintDark' || m.name === 'Stripe')) {
           const cm = m.clone();
-          cm.color.set(this.tank.paint);
+          const team = new THREE.Color(this.tank.paint);
+          if (m.name === 'PaintLight') cm.color.copy(team).lerp(new THREE.Color('#ffffff'), 0.4);
+          else if (m.name === 'PaintDark') cm.color.copy(team).multiplyScalar(0.42);
+          else cm.color.copy(team);
           mesh.material = cm;
         } else if (m && m.name === 'Track') {
           const cm = m.clone();
@@ -532,6 +535,49 @@ class ProjectileView {
   }
 }
 
+class AimDots {
+  points: THREE.Points;
+  geo: THREE.BufferGeometry;
+  private pos: Float32Array;
+  private siz: Float32Array;
+  private cap: number;
+
+  constructor(color: string, cap = 48) {
+    this.cap = cap;
+    this.pos = new Float32Array(cap * 3);
+    this.siz = new Float32Array(cap);
+    this.geo = new THREE.BufferGeometry();
+    this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));
+    this.geo.setAttribute('size', new THREE.BufferAttribute(this.siz, 1));
+    const mat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { color: { value: new THREE.Color(color) } },
+      vertexShader: `attribute float size; void main(){ vec4 mv=modelViewMatrix*vec4(position,1.0); gl_PointSize=size*(340.0/-mv.z); gl_Position=projectionMatrix*mv; }`,
+      fragmentShader: `uniform vec3 color; void main(){ float d=length(gl_PointCoord-0.5); if(d>0.5) discard; gl_FragColor=vec4(color,1.0); }`,
+    });
+    this.points = new THREE.Points(this.geo, mat);
+    this.points.frustumCulled = false;
+  }
+
+  set(arc: Array<{ x: number; y: number }>, baseSize: number): void {
+    const n = Math.min(arc.length, this.cap);
+    for (let i = 0; i < n; i++) {
+      this.pos[i * 3] = arc[i]!.x;
+      this.pos[i * 3 + 1] = Y(arc[i]!.y);
+      this.pos[i * 3 + 2] = 2;
+      this.siz[i] = baseSize * (1 - i / (n + 5));
+    }
+    this.geo.setDrawRange(0, n);
+    (this.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.geo.attributes.size as THREE.BufferAttribute).needsUpdate = true;
+  }
+
+  hide(): void {
+    this.geo.setDrawRange(0, 0);
+  }
+}
+
 /* ------------------------------------------------------------- renderer */
 
 export interface DrawOpts {
@@ -571,7 +617,8 @@ export class Renderer {
   private key: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
-  private previewLine: THREE.Line;
+  private aimEdge: AimDots;
+  private aimFill: AimDots;
   private lastTrailLine: THREE.Line;
 
   private arena: ArenaId = 'desert';
@@ -594,6 +641,7 @@ export class Renderer {
   private impactY = 0;
   private lastTurn = 0;
   private establishLeft = 0;
+  private spawnXs: number[] = [];
   private quality: 'high' | 'medium' | 'low' = 'high';
   private frameAvg = 16;
   ready: Promise<void>;
@@ -606,6 +654,7 @@ export class Renderer {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.camera = new THREE.PerspectiveCamera(38, 1, 1, 5000);
+    this.scene.add(this.camera);
     this.scene.fog = new THREE.FogExp2('#c96a4a', 0.00035);
 
     this.soft = new PointCloud(900, false);
@@ -638,12 +687,11 @@ export class Renderer {
     this.flashMesh.renderOrder = 999;
     this.scene.add(this.flashMesh);
 
-    this.previewLine = new THREE.Line(
-      new THREE.BufferGeometry(),
-      new THREE.LineDashedMaterial({ color: '#ffd68c', transparent: true, opacity: 0.7, dashSize: 6, gapSize: 5 }),
-    );
-    this.previewLine.frustumCulled = false;
-    this.scene.add(this.previewLine);
+    this.aimEdge = new AimDots('#1a1208');
+    this.aimFill = new AimDots('#ffd68c');
+    this.aimEdge.points.renderOrder = 3;
+    this.aimFill.points.renderOrder = 4;
+    this.scene.add(this.aimEdge.points, this.aimFill.points);
     this.lastTrailLine = new THREE.Line(
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.16 }),
@@ -680,9 +728,10 @@ export class Renderer {
     this.resize();
   }
 
-  reset(seed: number, arena: ArenaId = 'desert'): void {
+  reset(seed: number, arena: ArenaId = 'desert', spawns: number[] = []): void {
     this.seed = seed;
     this.arena = arena;
+    this.spawnXs = spawns;
     this.time = 0;
     this.shake = 0;
     this.flash = 0;
@@ -717,8 +766,8 @@ export class Renderer {
     this.hemi.color.set(a.ambient);
     this.hemi.groundColor.set(a.strata[2]);
 
-    // sky gradient plane
-    if (this.sky) this.scene.remove(this.sky);
+    // sky gradient plane (camera-attached so sun/clouds stay in frame at any zoom)
+    if (this.sky) this.sky.parent?.remove(this.sky);
     const skyMat = new THREE.ShaderMaterial({
       side: THREE.DoubleSide,
       depthWrite: false,
@@ -740,14 +789,17 @@ export class Renderer {
           vec3 col = t<0.4 ? mix(c0,c1,t/0.4) : t<0.72 ? mix(c1,c2,(t-0.4)/0.32) : mix(c2,c3,(t-0.72)/0.28);
           vec2 sp = vec2(sunPos.x, 1.0-sunPos.y);
           float d = distance(vUv*vec2(2.2,1.0), sp*vec2(2.2,1.0));
-          col += sun * (0.5*exp(-d*7.0) + 0.2*exp(-d*2.2));
-          float disc = smoothstep(0.05, 0.035, d);
-          col = mix(col, sun*1.5 + 0.2, disc);
-          // layered clouds drifting near the horizon
-          float cl = fbm(vUv*vec2(7.0,3.5) + vec2(2.0, t*1.5));
-          float mask = smoothstep(0.45,0.68,t)*smoothstep(0.96,0.72,t);
-          vec3 cloudCol = mix(col, sun, 0.35) + (night>0.5 ? -0.06 : 0.05);
-          col = mix(col, cloudCol, smoothstep(0.5,0.8,cl)*mask*0.55);
+          col += sun * (0.6*exp(-d*5.0) + 0.25*exp(-d*1.8));
+          float disc = smoothstep(0.10, 0.075, d);
+          col = mix(col, sun*1.6 + 0.25, disc);
+          // three layered cloud bands, always inside the frame
+          float cl = fbm(vUv*vec2(6.0,2.6) + vec2(2.0, t*1.2));
+          float band1 = smoothstep(0.30,0.40,t)*smoothstep(0.52,0.42,t);
+          float band2 = smoothstep(0.50,0.60,t)*smoothstep(0.74,0.62,t);
+          float band3 = smoothstep(0.72,0.80,t)*smoothstep(0.92,0.82,t);
+          float mask = max(band1, max(band2, band3));
+          vec3 cloudCol = mix(col, sun, 0.4) + (night>0.5 ? -0.05 : 0.10);
+          col = mix(col, cloudCol, smoothstep(0.42,0.72,cl)*mask*0.8);
           if (night>0.5) {
             vec2 g = floor(vUv*vec2(220.0,120.0));
             float s = step(0.992, hash(g));
@@ -756,9 +808,12 @@ export class Renderer {
           gl_FragColor = vec4(col,1.0);
         }`,
     });
-    this.sky = new THREE.Mesh(new THREE.PlaneGeometry(5200, 3000), skyMat);
-    this.sky.position.set(WORLD.w / 2, 400, -1800);
-    this.scene.add(this.sky);
+    skyMat.depthTest = false;
+    skyMat.depthWrite = false;
+    this.sky = new THREE.Mesh(new THREE.PlaneGeometry(3400, 2100), skyMat);
+    this.sky.position.set(0, 0, -1600);
+    this.sky.renderOrder = -10;
+    this.camera.add(this.sky);
 
     // parallax ridges
     this.ridges.clear();
@@ -782,8 +837,8 @@ export class Renderer {
       // lit peaks → hazier shaded foot
       const pos = geo.attributes.position;
       const colors = new Float32Array(pos.count * 3);
-      const lit = hex(color).lerp(new THREE.Color('#ffffff'), 0.28);
-      const foot = hex(color).lerp(hex(a.fog), 0.55);
+      const lit = hex(color).lerp(new THREE.Color('#ffffff'), 0.45);
+      const foot = hex(color).lerp(hex(a.fog), 0.7).lerp(new THREE.Color('#000000'), 0.12);
       for (let i = 0; i < pos.count; i++) {
         const y = pos.getY(i);
         const t = Math.max(0, Math.min(1, (y - (base - amp)) / (amp * 2.2)));
@@ -955,8 +1010,10 @@ export class Renderer {
       return g;
     };
 
+    const clearOfSpawns = (x: number) => this.spawnXs.every((sx) => Math.abs(sx - x) > 75);
     for (let i = 0; i < 13; i++) {
       const x = 30 + rnd(i * 3 + 50) * (WORLD.w - 60);
+      if (!clearOfSpawns(x)) continue;
       const z = -30 - rnd(i + 2) * 70;
       const h = 18 + rnd(i + 9) * 26;
       const g =
@@ -969,6 +1026,7 @@ export class Renderer {
     // scattered rocks, bushes and fences
     for (let i = 0; i < 9; i++) {
       const x = 20 + rnd(i * 7 + 200) * (WORLD.w - 40);
+      if (!clearOfSpawns(x)) continue;
       const z = -10 - rnd(i + 30) * 50;
       add(i % 3 === 0 ? fence() : i % 2 === 0 ? rock() : bush(), x, z);
     }
@@ -1007,7 +1065,8 @@ export class Renderer {
     geo.computeVertexNormals();
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
     this.terrainMesh = new THREE.Mesh(geo, mat);
-    this.terrainMesh.receiveShadow = true;
+    // cut-away face must NOT catch the tank shadow (no dark smear down the soil)
+    this.terrainMesh.receiveShadow = false;
     this.scene.add(this.terrainMesh);
     this.terrainGeo = { pos, col, idx: new Uint32Array(idx), cols, rows };
 
@@ -1081,6 +1140,8 @@ export class Renderer {
 
     for (const prop of this.props.children) {
       prop.position.y = Y(t.y(prop.position.x));
+      // hide a prop a tank is driving into so it never stands through the tank
+      prop.visible = !state.tanks.some((tk) => tk.alive && Math.abs(tk.x - prop.position.x) < 48);
     }
   }
 
@@ -1337,8 +1398,9 @@ export class Renderer {
     const minScale = Math.max(this.cssW / 920, this.cssH / 500, 96 / (52 * size));
     let targetScale = minScale;
     let tx = cur.x;
-    // Surface near 55% down: ground fills the lower half, sky above carries clouds/sun.
-    let ty = cur.y - (this.cssH / minScale) * 0.05;
+    let focusY = cur.y;
+    // Ground line near 48% of the screen so the battlefield fills the free area.
+    let ty = cur.y + (this.cssH / minScale) * 0.04;
 
     if (state.turn !== this.lastTurn) {
       this.lastTurn = state.turn;
@@ -1354,15 +1416,20 @@ export class Renderer {
       const span = Math.abs(foe.x - cur.x) + 280;
       targetScale = Math.max(minScale * 0.72, Math.min(this.cssW / span, minScale * 1.4));
       tx = (cur.x + foe.x) / 2;
-      ty = (cur.y + foe.y) / 2 - (this.cssH / targetScale) * 0.06;
-    } else if (state.phase === 'aim' && foe) {
-      const span = Math.abs(foe.x - cur.x) + 220;
-      const fitScale = this.cssW / span;
-      if (fitScale >= minScale * 0.92) {
-        targetScale = Math.max(minScale, fitScale);
-        tx = (cur.x + foe.x) / 2;
-        ty = (cur.y + foe.y) / 2 - (this.cssH / targetScale) * 0.05;
+      focusY = (cur.y + foe.y) / 2;
+      ty = focusY + (this.cssH / targetScale) * 0.02;
+    } else if (state.phase === 'aim') {
+      targetScale = minScale * 1.12; // larger tank while aiming
+      if (foe) {
+        const span = Math.abs(foe.x - cur.x) + 220;
+        const fitScale = this.cssW / span;
+        if (fitScale >= minScale) {
+          targetScale = Math.max(minScale * 1.05, fitScale);
+          tx = (cur.x + foe.x) / 2;
+          focusY = (cur.y + foe.y) / 2;
+        }
       }
+      ty = focusY + (this.cssH / targetScale) * 0.04;
     }
 
     const flying = state.phase === 'flying';
@@ -1522,17 +1589,11 @@ export class Renderer {
     const show = enabled && state.phase === 'aim' && t.human && t.weapon !== 'shield' && t.weapon !== 'emp';
     if (show) {
       const arc = previewArc(state);
-      const pos = new Float32Array(arc.length * 3);
-      arc.forEach((p, i) => {
-        pos[i * 3] = p.x;
-        pos[i * 3 + 1] = Y(p.y);
-        pos[i * 3 + 2] = 2;
-      });
-      this.previewLine.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      this.previewLine.computeLineDistances();
-      this.previewLine.visible = true;
+      this.aimEdge.set(arc, 13);
+      this.aimFill.set(arc, 8);
     } else {
-      this.previewLine.visible = false;
+      this.aimEdge.hide();
+      this.aimFill.hide();
     }
     if (t.lastTrail && t.lastTrail.length > 1 && state.phase === 'aim' && t.human) {
       const pos = new Float32Array(t.lastTrail.length * 3);

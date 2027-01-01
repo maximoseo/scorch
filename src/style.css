@@ -758,15 +758,15 @@ bdi {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 9px 13px;
   border-radius: 12px;
-  background: rgba(255, 107, 107, 0.18);
-  border: 1px solid rgba(255, 107, 107, 0.4);
-  color: #ffc4ba;
+  background: rgba(10, 8, 18, 0.94);
+  border: 1px solid rgba(255, 107, 107, 0.7);
+  color: #ffd9d2;
   font-weight: 800;
   font-size: 13px;
   pointer-events: none;
-  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
 }
 .finger-label {
   position: fixed;

@@ -32,7 +32,9 @@ def mat(name, color, metallic=0.0, rough=0.6):
 
 
 PAINT = mat("Paint", (0.8, 0.8, 0.8), 0.2, 0.42)
-PAINT_DARK = mat("PaintDark", (0.4, 0.4, 0.4), 0.2, 0.5)
+PAINT_LIGHT = mat("PaintLight", (0.95, 0.95, 0.95), 0.2, 0.38)
+PAINT_DARK = mat("PaintDark", (0.3, 0.3, 0.3), 0.2, 0.55)
+STRIPE = mat("Stripe", (0.9, 0.9, 0.9), 0.1, 0.4)
 TRACK = mat("Track", (0.10, 0.10, 0.11), 0.4, 0.75)
 LINK = mat("Link", (0.22, 0.22, 0.24), 0.6, 0.5)
 WHEEL = mat("Wheel", (0.20, 0.20, 0.22), 0.5, 0.45)
@@ -145,6 +147,9 @@ def build(cls, p):
     for sy in (hw / 2 + 0.02, -hw / 2 - 0.02):
         place(box(f"Skirt_{sy:.1f}", (hl * 0.7, 0.1, hh * 0.5), PAINT_DARK, bevel=0.02),
               (0, sy, hull_z - hh * 0.3), (0, sy, hull_z - hh * 0.3), body, bp)
+        # team stripe along the hull side
+        place(box(f"Stripe_{sy:.1f}", (hl * 0.55, 0.06, 0.28), STRIPE, bevel=0.0),
+              (0, sy + (0.06 if sy > 0 else -0.06), hull_z + hh * 0.1), (0, sy, hull_z + hh * 0.1), body, bp)
 
     track_side("L", tz, p, body, bp)
     track_side("R", -tz, p, body, bp)
@@ -154,7 +159,7 @@ def build(cls, p):
     ty = th + hh + p["turretH"] * 0.4
     tp = (tx, 0, ty)
     tw = p["turretW"]
-    turret = box("Turret", (p["turretLen"], tw, p["turretH"]), PAINT, bevel=0.14)
+    turret = box("Turret", (p["turretLen"], tw, p["turretH"]), PAINT_LIGHT, bevel=0.14)
     place(turret, tp, tp, body, bp)
     place(box("Mantlet", (0.5, tw * 0.6, p["turretH"] * 0.7), PAINT_DARK, bevel=0.08),
           (tx + p["turretLen"] / 2 + 0.1, 0, ty), tp, turret, tp)

@@ -20,6 +20,7 @@ export interface BackContext {
   overlay: OverlayKind;
   paused: boolean;
   resultShown: boolean;
+  quick?: boolean;
 }
 
 export type BackAction =
@@ -31,7 +32,7 @@ export function backAction(ctx: BackContext): BackAction {
   if (ctx.overlay === 'update') return 'update-later';
   if (ctx.screen !== 'battle') {
     if (ctx.overlay !== 'none') return 'close-overlay';
-    return ctx.screen === 'menu' ? 'none' : 'menu-main';
+    return ctx.screen === 'menu' && !ctx.quick ? 'none' : 'menu-main';
   }
   if (ctx.resultShown || ctx.overlay === 'result') return 'quit-menu';
   switch (ctx.overlay) {

@@ -25,11 +25,26 @@ export class Synth {
   private step = 0;
   private nextNote = 0;
 
-  enabled = true;
+  private notes = new Set<OscillatorNode>();
+  private background = false;
+  private audible = true;
+
+  get enabled(): boolean { return this.audible; }
+  set enabled(value: boolean) {
+    this.audible = value;
+    if (this.master) this.master.gain.value = value ? 0.6 : 0;
+    if (value) this.startScheduler();
+    else {
+      this.stopScheduler();
+      this.silenceBattle();
+    }
+  }
+
   musicVol = 0.7;
   sfxVol = 0.9;
 
   unlock(): void {
+    if (this.background) return;
     if (this.ctx) {
       if (this.ctx.state === 'suspended') void this.ctx.resume();
       return;
@@ -40,7 +55,7 @@ export class Synth {
     try {
       this.ctx = new AC();
       this.master = this.ctx.createGain();
-      this.master.gain.value = 0.6;
+      this.master.gain.value = this.enabled ? 0.6 : 0;
       this.master.connect(this.ctx.destination);
       this.sfx = this.ctx.createGain();
       this.sfx.gain.value = this.sfxVol;
@@ -142,6 +157,10 @@ export class Synth {
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
     osc.connect(g);
     g.connect(out);
+    if (bus === 'music') {
+      this.notes.add(osc);
+      osc.onended = () => this.notes.delete(osc);
+    }
     osc.start(t);
     osc.stop(t + dur + 0.02);
   }
@@ -181,8 +200,11 @@ export class Synth {
 
   fire(weapon: WeaponId = 'baby'): void {
     switch (weapon) {
-      case 'nuke':
       case 'babyNuke':
+        this.tone(250, 80, 0.32, 'triangle', 0.31);
+        this.noiseBurst(0.34, 0.32, 1800);
+        break;
+      case 'nuke':
         this.tone(180, 50, 0.4, 'sawtooth', 0.34);
         this.noiseBurst(0.5, 0.4, 1400);
         break;
@@ -199,12 +221,21 @@ export class Synth {
         this.noiseBurst(0.2, 0.22, 2000);
         break;
       case 'dirt':
+        this.noiseBurst(0.29, 0.36, 580);
+        this.tone(130, 45, 0.16, 'sine', 0.21);
+        break;
       case 'drill':
+        this.tone(130, 580, 0.21, 'sawtooth', 0.14);
+        this.noiseBurst(0.26, 0.14, 1750);
+        break;
       case 'digger':
         this.tone(140, 70, 0.22, 'triangle', 0.26);
         this.noiseBurst(0.2, 0.24, 900);
         break;
       case 'roller':
+        this.tone(170, 95, 0.38, 'triangle', 0.24);
+        this.noiseBurst(0.26, 0.27, 900);
+        break;
       case 'bouncer':
         this.tone(300, 160, 0.18, 'triangle', 0.24);
         this.noiseBurst(0.16, 0.2, 1600);
@@ -214,21 +245,31 @@ export class Synth {
         this.tone(240, 120, 0.25, 'sawtooth', 0.2);
         break;
       case 'emp':
+        this.tone(1250, 90, 0.37, 'square', 0.10);
+        this.noiseBurst(0.19, 0.13, 3700, 0.03, 1, 'highpass');
+        break;
       case 'shield':
         this.tone(420, 880, 0.28, 'sine', 0.18);
         break;
       case 'mirv':
+        this.noiseBurst(0.43, 0.29, 1600);
+        this.tone(180, 430, 0.27, 'sawtooth', 0.20);
+        break;
       case 'funky':
         this.tone(260, 90, 0.22, 'sawtooth', 0.26);
         this.noiseBurst(0.22, 0.26, 1800);
         break;
-      default:
+      case 'baby':
+        this.tone(285, 110, 0.15, 'triangle', 0.25);
+        this.noiseBurst(0.14, 0.22, 2300);
+        break;
+      case 'missile':
         this.tone(220, 70, 0.22, 'sawtooth', 0.28);
         this.noiseBurst(0.22, 0.3, 1800);
     }
   }
 
-  explode(radius: number, weapon: string): void {
+  explode(radius: number, weapon: WeaponId): void {
     const power = Math.min(1, 0.35 + radius / 180);
     this.noiseBurst(0.45 + power * 0.7, 0.28 + power * 0.45, 320 + (1 - power) * 1500);
     this.tone(140, 34, 0.5 + power * 0.5, 'sine', 0.5 * power + 0.15);
@@ -245,7 +286,15 @@ export class Synth {
     } else if (weapon === 'emp') {
       this.tone(1200, 200, 0.3, 'square', 0.16);
     } else if (weapon === 'drill' || weapon === 'digger') {
-      this.noiseBurst(0.5, 0.2, 500, 0.04);
+      this.noiseBurst(0.5, 0.2, weapon === 'drill' ? 880 : 500, 0.04);
+    } else if (weapon === 'bouncer') {
+      this.tone(550, 160, 0.18, 'triangle', 0.19, 0.02);
+    } else if (weapon === 'roller') {
+      this.noiseBurst(0.34, 0.24, 490, 0.1);
+    } else if (weapon === 'homing') {
+      this.tone(810, 95, 0.23, 'sawtooth', 0.11);
+    } else if (weapon === 'airstrike') {
+      this.noiseBurst(0.2, 0.23, 2300, 0.06);
     }
   }
 
@@ -284,7 +333,13 @@ export class Synth {
 
   /* ------------------------------------------------------------- music */
 
+  silenceBattle(): void {
+    this.engineGain?.gain.setTargetAtTime(0, this.now(), 0.02);
+    this.windGain?.gain.setTargetAtTime(0, this.now(), 0.02);
+  }
+
   setMood(mood: Mood | null): void {
+    if (mood !== 'battle') this.silenceBattle();
     if (this.mood === mood) return;
     this.mood = mood;
     this.stopScheduler();
@@ -292,13 +347,19 @@ export class Synth {
   }
 
   private startScheduler(): void {
-    if (!this.ctx || this.musicTimer !== null) return;
+    if (!this.ctx || !this.mood || this.background || !this.enabled || this.musicTimer !== null) return;
     this.step = 0;
     this.nextNote = this.ctx.currentTime + 0.1;
     this.musicTimer = window.setInterval(() => this.schedule(), 120);
   }
 
   private stopScheduler(): void {
+    // Suspending freezes Web Audio time, including the tails of scheduled pads.
+    for (const note of this.notes) {
+      note.stop();
+      note.disconnect();
+    }
+    this.notes.clear();
     if (this.musicTimer !== null) {
       window.clearInterval(this.musicTimer);
       this.musicTimer = null;
@@ -339,11 +400,14 @@ export class Synth {
   /* -------------------------------------------------------- lifecycle */
 
   suspend(): void {
+    this.background = true;
+    this.silenceBattle();
     this.stopScheduler();
     if (this.ctx && this.ctx.state === 'running') void this.ctx.suspend();
   }
 
   resume(): void {
+    this.background = false;
     if (this.ctx && this.ctx.state === 'suspended') void this.ctx.resume();
     if (this.mood && this.ctx) this.startScheduler();
   }

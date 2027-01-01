@@ -25,7 +25,7 @@ stock assets, and no externally-licensed art are used.
 All five tank classes (`public/tanks/{scout,standard,heavy,artillery,engineer}.glb`)
 are **original procedural geometry** authored for this project in Blender 5.3 via
 `scripts/make-tanks.py` (parametric hull, turret, barrel, road wheels and tracks as
-separate named parts, 1064–1280 triangles each). No third-party models, scans or
+separate named parts, 1,816–2,216 triangles and 179–217 KB each). No third-party models, scans or
 AI-generated meshes are included. The script is reproducible:
 
 ```bash

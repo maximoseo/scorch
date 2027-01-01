@@ -452,6 +452,9 @@ bdi {
   border: 1px solid rgba(255, 255, 255, 0.1);
   backdrop-filter: blur(8px);
 }
+.tank-chip.friendly { box-shadow: inset 0 -2px #4be0c0; }
+.tank-chip.opposing { box-shadow: inset 0 -2px #ff8d71; }
+.tank-chip.friendly + .opposing { margin-inline-start: 8px; }
 .tank-chip.dead {
   opacity: 0.4;
 }

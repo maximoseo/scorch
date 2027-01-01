@@ -1764,7 +1764,9 @@ export class Renderer {
     if (this.impactZoom > 0) {
       // Include newly wrecked tanks. Keep the impact framed through the blast.
       framePair(this.impactX, this.impactY, nearest(this.impactX, state.tanks), true);
-      this.impactZoom = Math.max(0, this.impactZoom - dt);
+      // Slow motion can outlast the zoom timer. Don't cut back to the old
+      // shooter for a handful of frames before handing over the turn.
+      this.impactZoom = Math.max(state.phase === 'between' ? 0.01 : 0, this.impactZoom - dt);
     } else if (state.phase === 'flying' && p) {
       const anchor = landing ? nearest(p.x + p.vx * 0.18, state.tanks.filter(t => t.alive)) : cur;
       framePair(p.x, p.y, anchor, false);

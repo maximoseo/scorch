@@ -38,17 +38,22 @@ interface Settings {
 
 const DEFAULT_SETTINGS: Settings = { lang: 'he', sound: true, haptics: true, guide: true, musicVol: 0.7, sfxVol: 0.9 };
 
-function loadJson<T>(key: string, fallback: T): T {
+function loadSettings(): Settings {
+  const result = { ...DEFAULT_SETTINGS };
   try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return { ...fallback, ...(JSON.parse(raw) as object) } as T;
-  } catch {
-    return fallback;
-  }
+    const raw = JSON.parse(localStorage.getItem('scorch.settings') ?? '{}');
+    if (raw?.lang === 'en' || raw?.lang === 'he') result.lang = raw.lang;
+    for (const key of ['sound', 'haptics', 'guide', 'reduce'] as const) {
+      if (typeof raw?.[key] === 'boolean') result[key] = raw[key];
+    }
+    for (const key of ['musicVol', 'sfxVol'] as const) {
+      if (Number.isFinite(raw?.[key])) result[key] = Math.min(1, Math.max(0, raw[key]));
+    }
+  } catch { /* blocked storage or malformed settings */ }
+  return result;
 }
 
-let settings: Settings = loadJson('scorch.settings', DEFAULT_SETTINGS);
+const settings = loadSettings();
 let campaign: CampaignSave = loadCampaign();
 
 function loadCampaign(): CampaignSave {
@@ -284,7 +289,6 @@ function renderMenu(): void {
   screen = 'menu';
   app.dataset.screen = 'menu';
   app.innerHTML = menuHTML();
-  synth.setMood('menu');
 }
 
 /* ---------------------------------------------------- campaign / shop */
@@ -405,6 +409,7 @@ interface BattleRefs {
 let refs: BattleRefs | null = null;
 
 function clearBattle(): void {
+  synth.setMood('menu');
   if (resizeObs) {
     resizeObs.disconnect();
     resizeObs = null;
@@ -767,10 +772,13 @@ function renderStrip(): void {
   if (!state || !refs) return;
   const st = state;
   const cur = st.order[st.turnIndex]!;
-  refs.strip.innerHTML = st.tanks.map((tk) => {
+  const sides = st.mode === 'rumble' && st.teams;
+  const roster = sides ? [...st.tanks].sort((a,b) => a.team - b.team) : st.tanks;
+  refs.strip.innerHTML = roster.map((tk) => {
     const pct = Math.max(0, (tk.hp / tk.maxHp) * 100);
-    const name = nameFor(tk);
-    return `<div class="tank-chip ${tk.alive ? '' : 'dead'} ${tk.id === cur && st.phase !== 'over' ? 'current' : ''}">
+    const marker = st.mode === 'rumble' ? ['▲', '●', '■', '◆'][tk.marker] : '';
+    const name = (marker ? marker + ' ' : '') + nameFor(tk);
+    return `<div class="tank-chip ${sides ? (tk.team === 0 ? 'friendly' : 'opposing') : ''} ${tk.alive ? '' : 'dead'} ${tk.id === cur && st.phase !== 'over' ? 'current' : ''}">
       <div class="tc-top"><span class="tc-name" style="color:${tk.paint}">${name}</span><bdi dir="ltr" class="tc-hp">${tk.hp}</bdi></div>
       <div class="tc-bar"><i style="width:${pct}%;background:${pct > 55 ? '#4be0c0' : pct > 28 ? '#ffd166' : '#ff6b6b'}"></i></div>
     </div>`;
@@ -803,6 +811,8 @@ function showWeapons(): void {
 }
 
 function showPause(): void {
+  if (state && currentTank(state).human) currentTank(state).driveDir = 0;
+  synth.silenceBattle();
   showOverlay('pause', `<div class="panel"><h2 style="text-align:center">${t('battle.paused')}</h2><div class="result-actions">
     <button class="btn btn-hot btn-block" data-action="resume">${t('battle.resume')}</button>
     <button class="btn btn-ghost btn-block" data-action="restart-battle">${t('battle.restart')}</button>
@@ -877,7 +887,7 @@ function showResult(): void {
       else campaign.stage = activeStage + 1;
       saveCampaign();
       titleKey = 'result.win';
-      sub = t('campaign.stage', { n: activeStage }) + ' · ' + t('result.reward', { n: reward });
+      sub = t('campaign.stage', { n: activeStage });
     } else {
       for (const w of WEAPON_ORDER) {
         if (WEAPONS[w].ammo === null) continue;
@@ -909,9 +919,11 @@ function showResult(): void {
     }
   }
 
-  if (st.winner === 'player' || (st.mode === 'hotseat' && st.winner !== 'draw')) synth.victory();
+  const victory = st.winner === 'player' || (st.mode === 'hotseat' && st.winner !== 'draw');
+  synth.setMood(victory ? 'win' : 'menu');
+  if (victory) synth.victory();
   else synth.defeat();
-  vibrate(st.winner === 'player' ? [30, 40, 60] : 90, settings.haptics);
+  vibrate(victory ? [30, 40, 60] : 90, settings.haptics);
   clearBattleSave();
 
   const nextLabel = isCampaign && st.winner === 'player' && !campaign.done ? t('result.next') : isCampaign && st.winner === 'player' ? t('campaign.title') : t('result.rematch');
@@ -1017,7 +1029,7 @@ function saveBattle(): void {
   if (!state) return;
   const data = serializeBattle(state);
   try {
-    if (data) localStorage.setItem('scorch.battle', JSON.stringify(data));
+    if (data) localStorage.setItem('scorch.battle', JSON.stringify({ ...data, tutorial: tutorialBattle }));
   } catch {
     /* ignore */
   }
@@ -1120,6 +1132,7 @@ function handleAction(action: string, el: HTMLElement): void {
       renderMenu();
       break;
     case 'start-quick':
+      menuPanel = 'main';
       synth.click();
       startBattle({
         mode: quickMode,
@@ -1153,7 +1166,9 @@ function handleAction(action: string, el: HTMLElement): void {
       try {
         const raw = localStorage.getItem('scorch.battle');
         if (raw) {
-          state = deserializeBattle(JSON.parse(raw));
+          const saved = JSON.parse(raw);
+          state = deserializeBattle(saved);
+          tutorialBattle = saved.tutorial === true;
           activeMode = state.mode;
           activeStage = state.stage;
           screen = 'battle';
@@ -1251,7 +1266,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'restart-battle':
       paused = false;
       synth.click();
-      startBattle({ ...(state ? repeatOptions(state) : { mode: activeMode, difficulty: quickDiff, stage: activeStage, arena: quickArena, hotseatPlayers }), ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo });
+      startBattle({ tutorial: tutorialBattle, ...(state ? repeatOptions(state) : { mode: activeMode, difficulty: quickDiff, stage: activeStage, arena: quickArena, hotseatPlayers }), ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo });
       break;
     case 'quit-menu':
       paused = false;
@@ -1316,7 +1331,7 @@ function handleAction(action: string, el: HTMLElement): void {
       break;
     case 'result-rematch':
       synth.click();
-      startBattle({ ...(state ? repeatOptions(state) : { mode: activeMode, difficulty: quickDiff, stage: activeStage, arena: quickArena, hotseatPlayers }), ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo });
+      startBattle({ tutorial: tutorialBattle, ...(state ? repeatOptions(state) : { mode: activeMode, difficulty: quickDiff, stage: activeStage, arena: quickArena, hotseatPlayers }), ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo });
       break;
     case 'result-next':
       synth.click();
@@ -1509,8 +1524,10 @@ function frame(ts: number): void {
     processEvents(evs);
     const cur = currentTank(state);
     const throttle = Math.min(1, Math.abs(cur.driveVel) / TANK_CLASSES[cur.cls].speed);
-    synth.setEngine(paused ? 0 : throttle, Math.abs(cur.driveVel));
-    synth.setWind(state.wind);
+    if (!paused && !resultShown && !document.hidden) {
+      synth.setEngine(throttle, Math.abs(cur.driveVel));
+      synth.setWind(state.wind);
+    }
     syncBattleUi();
     renderer.draw(state, {
       preview: settings.guide,
@@ -1570,7 +1587,8 @@ function processEvents(evs: GameEvent[]): void {
         stripDirty = true;
         break;
       case 'emp':
-        synth.shield();
+      case 'airstrike':
+        synth.fire(ev.type);
         break;
       case 'explode':
         synth.explode(ev.radius, ev.weapon);
@@ -1727,7 +1745,7 @@ function showWhatsNew(): void {
 
 const winHooks = window as unknown as { __scorchBack?: () => boolean; __scorchBackground?: () => void };
 winHooks.__scorchBack = () => {
-  const action = backAction({ screen, overlay: overlayKind, paused, resultShown });
+  const action = backAction({ screen, overlay: overlayKind, paused, resultShown, quick: menuPanel === 'quick' });
   switch (action) {
     case 'none':
       return false;
@@ -1750,6 +1768,7 @@ winHooks.__scorchBack = () => {
       handleAction('battle-pause', app);
       return true;
     case 'menu-main':
+      menuPanel = 'main';
       renderMenu();
       return true;
     case 'close-overlay':
@@ -1772,8 +1791,7 @@ winHooks.__scorchBackground = () => {
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    synth.suspend();
-    saveBattle();
+    winHooks.__scorchBackground?.();
   } else {
     synth.resume();
     checkNativeUpdate();
@@ -1805,7 +1823,7 @@ try {
 }
 requestAnimationFrame(frame);
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if (import.meta.env.PROD && 'serviceWorker' in navigator && isSecureContext && !nativeBridge()) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });

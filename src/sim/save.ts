@@ -1,4 +1,5 @@
-import { TANK_CLASSES, type TankClassId } from './tanks';
+import { WEAPON_ORDER, WEAPONS } from './weapons';
+import { PAINTS, TANK_CLASSES, type TankClassId } from './tanks';
 
 /** Campaign save shape since the 1.1 upgrade. */
 export interface CampaignSave {
@@ -34,36 +35,37 @@ export const DEFAULT_CAMPAIGN: CampaignSave = {
  * campaign continues at stage 5 with its scrap, ammo and wins intact.
  */
 export function migrateCampaignSave(raw: unknown): CampaignSave {
-  if (!raw || typeof raw !== 'object') return { ...DEFAULT_CAMPAIGN, ammo: { ...DEFAULT_CAMPAIGN.ammo } };
-  const r = raw as Record<string, unknown>;
-  if (r.v === 2 && typeof r.stage === 'number') {
-    const merged = { ...DEFAULT_CAMPAIGN, ...(r as Partial<CampaignSave>) } as CampaignSave;
-    if (!merged.ammo || typeof merged.ammo !== 'object') merged.ammo = { ...DEFAULT_CAMPAIGN.ammo };
-    if (!merged.stars || typeof merged.stars !== 'object') merged.stars = {};
-    if (!TANK_CLASSES[merged.tankClass]) merged.tankClass = 'standard';
-    merged.stage = Math.max(1, Math.min(13, Math.round(merged.stage)));
-    return merged;
+  const record = (v: unknown): v is Record<string, unknown> =>
+    !!v && typeof v === 'object' && !Array.isArray(v);
+  const number = (v: unknown, fallback = 0) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.round(v))) : fallback;
+  const read = (key: string) => record(raw) && Object.hasOwn(raw, key) ? raw[key] : undefined;
+  const legacy = read('v') !== 2;
+  const finished = read('done') === true;
+  let stage = Math.max(1, Math.min(legacy ? 4 : 13, number(read('stage'))));
+  if (legacy && finished) stage = 5;
+
+  const stars: CampaignSave['stars'] = {};
+  const scores = read('stars');
+  for (let i = 1; i <= 12; i++) {
+    if (legacy && i < stage) stars[i] = 1;
+    if (!legacy && record(scores) && Object.hasOwn(scores, i)) stars[i] = Math.min(3, number(scores[i]));
   }
-  const oldStage = typeof r.stage === 'number' ? Math.max(1, Math.min(4, Math.round(r.stage))) : 1;
-  const done = r.done === true;
-  const wins = typeof r.wins === 'number' ? Math.max(0, Math.round(r.wins)) : 0;
-  const stars: Record<number, number> = {};
-  for (let s = 1; s < oldStage; s++) stars[s] = 1;
-  if (done) for (let s = 1; s <= 4; s++) stars[s] = 1;
+  const stock = read('ammo');
+  const ammo: CampaignSave['ammo'] = {};
+  if (record(stock)) {
+    for (const id of WEAPON_ORDER) {
+      if (WEAPONS[id].ammo !== null && Object.hasOwn(stock, id)) ammo[id] = number(stock[id]);
+    }
+  } else Object.assign(ammo, DEFAULT_CAMPAIGN.ammo);
+  const cls = read('tankClass');
+  const wins = number(read('wins'));
   return {
-    v: 2,
-    stage: done ? 5 : oldStage,
-    scrap: typeof r.scrap === 'number' ? Math.max(0, Math.round(r.scrap)) : 0,
-    ammo:
-      r.ammo && typeof r.ammo === 'object'
-        ? { ...(r.ammo as Record<string, number>) }
-        : { ...DEFAULT_CAMPAIGN.ammo },
-    done: false,
-    wins,
-    battles: wins,
-    stars,
-    tankClass: 'standard',
-    paint: '#3fd6b6',
+    v: 2, stage, scrap: number(read('scrap')), ammo, stars, wins,
+    battles: legacy ? wins : Math.max(wins, number(read('battles'))),
+    done: !legacy && (finished || stage === 13),
+    tankClass: typeof cls === 'string' && Object.hasOwn(TANK_CLASSES, cls) ? cls as TankClassId : 'standard',
+    paint: PAINTS.find(p => p.hex === read('paint'))?.hex ?? DEFAULT_CAMPAIGN.paint,
   };
 }
 

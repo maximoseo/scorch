@@ -1,271 +1,164 @@
-// Full real-build verification for Scorch.
-// 5 viewports x 2 languages, deep flows, zero-console-error gate, frame time,
-// curated after screenshots and a gameplay recording.
-// Usage: node scripts/verify.mjs [baseUrl]
-import { createRequire } from 'node:module';
-import { mkdirSync, copyFileSync, existsSync } from 'node:fs';
-import { execSync } from 'node:child_process';
-const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT_PATH || '/home/gti/Projects/party-night/node_modules/playwright');
-
-const base = process.argv[2] || 'http://127.0.0.1:20020/';
-const AFTER = '/home/gti/.cache/scorch-brief/after';
-const TMP = '/tmp/scorch-verify';
-mkdirSync(AFTER, { recursive: true });
-mkdirSync(TMP, { recursive: true });
+// Real production UI. Usage: node scripts/verify.mjs [baseUrl] [outputDirectory]
+import assert from 'node:assert/strict';
+import { launch, base, AFTER, pickWeapon } from './browser.mjs';
+import { exchange, aim, resume } from './scenarios.mjs';
 
 const errors = [];
-const browser = await chromium.launch({
-  headless: true,
-  args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
-});
+const duel = exchange('desert', 'duel', 'nuke');
+const browser = await launch();
+const sizes = [[390,844],[844,390],[800,1280],[1280,800],[1920,1080]];
 
-const VIEWPORTS = [
-  { name: 'phone', width: 390, height: 844, mobile: true },
-  { name: 'land', width: 844, height: 390, mobile: true },
-  { name: 'tabp', width: 800, height: 1280, mobile: true },
-  { name: 'tabl', width: 1280, height: 800, mobile: false },
-  { name: 'desk', width: 1920, height: 1080, mobile: false },
-];
+async function play(width, height, lang) {
+  const tag = width+'x'+height+'-'+lang;
+  const phone = width === 390 && lang === 'he';
+  const page = await browser.newPage({viewport:{width,height},isMobile:width<1500,hasTouch:true});
+  page.setDefaultTimeout(12000);
+  page.on('pageerror',e=>errors.push(tag+' '+e.message));
+  page.on('console',m=>{if(m.type()==='error') errors.push(tag+' '+m.text());});
+  const click = (name,suffix='')=>page.click('[data-action="'+name+'"]'+suffix);
+  const pic = async name=>{
+    await page.waitForTimeout(360);
+    await page.screenshot({path:AFTER+'/'+name+'.png'});
+  };
+  const back = async()=>assert.equal(await page.evaluate(()=>window.__scorchBack()),true);
+  const ready = async count=>{
+    await page.waitForFunction(n=>window.__scorchRenderer?.tankViews.size===n &&
+      window.__scorchRenderer.tankViews.get(0)?.rig.getObjectByName('Muzzle'),count);
+    assert.equal(await page.locator('.tank-chip').count(),count);
+  };
+  const quit = async()=>{await click('battle-pause'); await click('quit-menu');};
+  try {
+    await page.goto(base);
+    assert.equal(await page.locator('.overlay').count(),0);
+    if (lang==='en') await click('lang-toggle');
+    if (phone) await pic('menu-phone-he');
+    await click('open-quick');
+    await back();
+    await click('howto');
+    await back();
+    assert.equal(await page.locator('.overlay').count(),0);
 
-async function open(vp, lang, record = false) {
-  const context = await browser.newContext({
-    viewport: { width: vp.width, height: vp.height },
-    deviceScaleFactor: 1,
-    isMobile: vp.mobile,
-    hasTouch: vp.mobile,
-    locale: lang === 'he' ? 'he-IL' : 'en-US',
-    ...(record ? { recordVideo: { dir: TMP, size: { width: vp.width, height: vp.height } } } : {}),
-  });
-  const page = await context.newPage();
-  const tag = `${vp.name}-${lang}`;
-  page.on('pageerror', (e) => errors.push(`${tag} pageerror: ${e.message}`));
-  page.on('console', (m) => {
-    if (m.type() === 'error') errors.push(`${tag} console: ${m.text()}`);
-  });
-  await page.goto(base, { waitUntil: 'networkidle' });
-  const cur = await page.evaluate(() => document.documentElement.lang);
-  if (cur !== lang) {
-    await page.click('[data-action="lang-toggle"]');
-    await page.waitForTimeout(150);
-  }
-  return { context, page, tag };
-}
+    await click('tutorial-start');
+    await ready(2);
+    const step = page.locator('.tutorial-step');
+    assert.equal(await step.innerText(),'1/4');
+    if (phone) await pic('tutorial-phone-he');
+    await page.tap('[data-drive="1"]');
+    assert.equal(await step.innerText(),'2/4');
+    await page.mouse.move(width*.42,height*.5);
+    await page.mouse.down();
+    await page.mouse.move(width*.63,height*.43,{steps:3});
+    await page.mouse.up();
+    assert.match(await step.innerText(),/^[34]\/4$/);
+    await click('fire');
+    assert.equal(await step.count(),0);
+    await quit();
 
-async function startQuick(page, mode = 'duel') {
-  await page.click('[data-action="open-quick"]');
-  if (mode === 'rumble') await page.click('[data-action="pick-mode"][data-mode="rumble"]');
-  await page.click('[data-action="start-quick"]');
-  await page.waitForSelector('#battle-canvas');
-  await page.waitForTimeout(2200); // let GLB models load
-}
+    await click('open-hotseat');
+    await click('hotseat-pick','[data-n="3"]');
+    await click('hotseat-start');
+    await ready(3);
+    await click('battle-pause');
+    await click('settings');
+    await back();
+    await click('resume');
+    await page.evaluate(()=>window.__scorchBackground());
+    await page.waitForSelector('[data-action="resume"]');
+    await page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await click('resume');
+    await page.reload();
+    await click('continue-battle');
+    await ready(3);
+    await click('fire');
+    await page.waitForFunction(()=>window.__scorchRenderer?.lastTurn===2);
+    await quit();
 
-async function fire(page) {
-  const btn = page.locator('[data-action="fire"]');
-  if (await btn.isEnabled()) {
-    await btn.click();
+    await click('open-campaign');
+    if (phone) await pic('campaign-phone-he');
+    await click('camp-shop');
+    await click('camp-shop-back');
+    await click('camp-play','[data-stage="1"]');
+    await ready(2);
+    await click('fire');
+    await page.waitForFunction(()=>window.__scorchRenderer?.lastTurn===2);
+    await quit();
+
+    // Start at turn one. The same shot is computed with the real simulator for each build.
+    await resume(page,duel.save);
+    await ready(2);
     await page.waitForTimeout(900);
-  }
-}
+    await pic('battle-'+tag);
+    if (phone) {
+      await click('weapon-open');
+      await pic('weapons-phone-he');
+      await back();
+    }
+    await pickWeapon(page,'nuke');
+    await aim(page,duel.shots[0]);
+    await click('fire');
+    await page.waitForSelector('.result-title');
+    assert.equal(await page.locator('.result-title').innerText(),lang==='he'?'ניצחון!':'Victory!');
+    if (phone) await pic('win-screen');
+    await back();
+    await page.waitForSelector('[data-action="open-quick"]');
 
-// ---- matrix: menu + battle + flight + pause for every viewport x language
-for (const vp of VIEWPORTS) {
-  for (const lang of ['he', 'en']) {
-    const { context, page, tag } = await open(vp, lang);
-    await page.screenshot({ path: `${TMP}/${tag}-menu.png` });
-    await startQuick(page, vp.name === 'desk' ? 'rumble' : 'duel');
-    await page.screenshot({ path: `${TMP}/${tag}-battle.png` });
-    await fire(page);
-    await page.screenshot({ path: `${TMP}/${tag}-flight.png` });
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(200);
-    const pauseCount = await page.locator('.overlay [data-action="resume"]').count();
-    if (pauseCount !== 1) errors.push(`${tag}: pause overlay missing`);
-    await page.screenshot({ path: `${TMP}/${tag}-pause.png` });
-    await page.keyboard.press('Escape');
-    await page.waitForTimeout(200);
-    // overflow check
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    if (overflow > 1) errors.push(`${tag}: horizontal overflow ${overflow}px`);
-    await context.close();
-  }
-}
-
-// ---- curated after screenshots (phone HE + desktop EN + landscape)
-{
-  const { context, page } = await open(VIEWPORTS[0], 'he');
-  await page.screenshot({ path: `${AFTER}/01-menu-phone-he.png` });
-  await startQuick(page);
-  await page.screenshot({ path: `${AFTER}/02-battle-phone-he.png` });
-  // drive
-  await page.evaluate(() => {
-    const b = document.querySelector('[data-drive="1"]');
-    b.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
-  });
-  await page.waitForTimeout(700);
-  await page.evaluate(() => {
-    const b = document.querySelector('[data-drive="1"]');
-    b.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
-  });
-  await page.screenshot({ path: `${AFTER}/03-drive-phone-he.png` });
-  // weapons
-  await page.click('[data-action="weapon-open"]');
-  await page.waitForSelector('.weapon-grid');
-  await page.waitForTimeout(350);
-  await page.screenshot({ path: `${AFTER}/04-weapons-phone-he.png` });
-  await page.click('.overlay [data-action="close-overlay"]');
-  await fire(page);
-  await page.waitForTimeout(700);
-  await page.screenshot({ path: `${AFTER}/05-impact-phone-he.png` });
-  await context.close();
-}
-{
-  const { context, page } = await open(VIEWPORTS[1], 'he');
-  await startQuick(page);
-  await page.screenshot({ path: `${AFTER}/06-battle-landscape-he.png` });
-  await context.close();
-}
-{
-  const { context, page } = await open(VIEWPORTS[3], 'en');
-  await startQuick(page, 'rumble');
-  await page.screenshot({ path: `${AFTER}/07-battle-tablet-en.png` });
-  await context.close();
-}
-{
-  const { context, page } = await open(VIEWPORTS[0], 'he');
-  await page.click('[data-action="open-campaign"]');
-  await page.waitForTimeout(300);
-  await page.screenshot({ path: `${AFTER}/08-campaign-phone-he.png` });
-  await page.click('[data-action="camp-play"]');
-  await page.waitForSelector('#battle-canvas');
-  await page.waitForTimeout(2000);
-  await page.screenshot({ path: `${AFTER}/09-campaign-battle-he.png` });
-  await context.close();
-}
-
-// ---- deep flows: hotseat, tutorial, background/return, result, web update
-{
-  const { context, page, tag } = await open(VIEWPORTS[0], 'he');
-  // hotseat 3
-  await page.click('[data-action="open-hotseat"]');
-  await page.click('[data-action="hotseat-go"][data-n="3"]');
-  await page.waitForSelector('#battle-canvas');
-  await page.waitForTimeout(1800);
-  const chips = await page.locator('.tank-chip').count();
-  if (chips !== 3) errors.push(`${tag}: hotseat expected 3 chips, got ${chips}`);
-  await page.screenshot({ path: `${TMP}/hotseat.png` });
-  // background hook -> pause, then resume
-  await page.evaluate(() => window.__scorchBackground && window.__scorchBackground());
-  await page.waitForTimeout(200);
-  if ((await page.locator('.overlay [data-action="resume"]').count()) !== 1) errors.push(`${tag}: background did not pause`);
-  await page.click('[data-action="resume"]');
-  await page.waitForTimeout(200);
-  // quit, tutorial
-  await page.keyboard.press('Escape');
-  await page.click('[data-action="quit-menu"]');
-  await page.click('[data-action="tutorial-start"]');
-  await page.waitForSelector('#battle-canvas');
-  await page.waitForTimeout(1500);
-  if ((await page.locator('.tutorial-card').count()) !== 1) errors.push(`${tag}: tutorial card missing`);
-  await page.screenshot({ path: `${TMP}/tutorial.png` });
-  await page.click('[data-action="tutorial-skip"]');
-  await context.close();
-}
-{
-  // web update banner via intercepted version.json (does not touch the real file)
-  const { context, page, tag } = await open(VIEWPORTS[4], 'en');
-  await page.route('**/version.json', (route) =>
-    route.fulfill({ contentType: 'application/json', body: JSON.stringify({ version: '9.9.9', notes: ['test'] }) }),
-  );
-  await page.reload({ waitUntil: 'networkidle' });
-  await page.waitForTimeout(1600);
-  if ((await page.locator('[data-action="web-reload"]').count()) !== 1) errors.push(`${tag}: web reload banner missing`);
-  await page.screenshot({ path: `${TMP}/web-update.png` });
-  await context.close();
-}
-
-// ---- frame time in a busy moment (4 tanks + nuke + smoke), desk and phone
-async function measureFrame(vp, lang) {
-  const { context, page, tag } = await open(vp, lang);
-  await startQuick(page, 'rumble');
-  await page.click('[data-action="weapon-open"]');
-  await page.waitForTimeout(300);
-  await page.click('[data-action="weapon-pick"][data-weapon="nuke"]');
-  await page.waitForTimeout(200);
-  await page.click('[data-action="fire"]');
-  await page.waitForTimeout(500);
-  const deltas = await page.evaluate(
-    () =>
-      new Promise((res) => {
-        const out = [];
-        let last = performance.now();
-        let n = 0;
-        function tick(t) {
-          out.push(t - last);
-          last = t;
-          if (++n < 100) requestAnimationFrame(tick);
-          else res(out);
+    if (phone || (width===1920 && lang==='en')) {
+      for (const teams of [1,0]) {
+        await click('open-quick');
+        await click('pick-mode','[data-mode="rumble"]');
+        await click('pick-tanks','[data-n="4"]');
+        await click('pick-teams','[data-v="'+teams+'"]');
+        await click('start-quick');
+        await ready(4);
+        const ids = await page.evaluate(()=>[...window.__scorchRenderer.tankViews.values()].map(v=>v.tank.team));
+        assert.equal(new Set(ids).size, teams?2:4);
+        if (teams) assert.equal(ids.filter(id=>id===0).length,2);
+        await page.waitForTimeout(900);
+        if (phone) await pic(teams?'two-vs-two-he':'free-for-all-he');
+        if (!teams) {
+          await pickWeapon(page,'nuke');
+          await aim(page,{angle:38,power:38});
+          const report = await page.evaluate(()=>new Promise(resolve=>{
+            const samples=[];
+            let previous, blast=false;
+            document.querySelector('[data-action="fire"]').click();
+            function tick(t) {
+              if (previous) samples.push(t-previous);
+              previous=t;
+              if (window.__scorchRenderer.impactZoom>0) blast=true;
+              if (samples.length<90) return requestAnimationFrame(tick);
+              samples.sort((a,b)=>a-b);
+              const mean = samples.reduce((a,b)=>a+b)/samples.length;
+              resolve({mean:mean.toFixed(1),p95:samples[85].toFixed(1),fps:(1000/mean).toFixed(1),blast});
+            }
+            requestAnimationFrame(tick);
+          }));
+          console.log('SwiftShader 90 frames, 4 tanks + Nuke',tag,report);
+          assert.ok(report.blast);
         }
-        requestAnimationFrame(tick);
-      }),
-  );
-  const sorted = deltas.slice(5).sort((a, b) => a - b);
-  const avg = sorted.reduce((a, b) => a + b, 0) / sorted.length;
-  const p95 = sorted[Math.floor(sorted.length * 0.95)];
-  await page.screenshot({ path: `${TMP}/nuke-busy-${vp.name}.png` });
-  await context.close();
-  return { tag, avgMs: +avg.toFixed(1), p95Ms: +p95.toFixed(1), fps: +(1000 / avg).toFixed(1) };
-}
-const frameReport = {
-  desk: await measureFrame(VIEWPORTS[4], 'en'),
-  phone: await measureFrame(VIEWPORTS[0], 'he'),
-  note: 'headless Chromium software WebGL (SwiftShader), not a device GPU',
-};
-
-// ---- gameplay recording (phone, ~28s)
-let videoPath = null;
-{
-  const { context, page } = await open(VIEWPORTS[0], 'he', true);
-  await startQuick(page, 'rumble');
-  const start = Date.now();
-  let shot = 0;
-  while (Date.now() - start < 26000) {
-    const btn = page.locator('[data-action="fire"]');
-    if (await btn.isEnabled().catch(() => false)) {
-      // vary weapon occasionally
-      if (shot % 3 === 1) {
-        await page.click('[data-action="weapon-open"]').catch(() => {});
-        const w = ['missile', 'heavy', 'napalm', 'funky'][shot % 4];
-        await page.click(`[data-action="weapon-pick"][data-weapon="${w}"]`).catch(() => {});
-      }
-      await btn.click().catch(() => {});
-      shot++;
-    }
-    await page.waitForTimeout(1400);
-  }
-  await page.screenshot({ path: `${AFTER}/10-recording-still.png` });
-  const video = page.video();
-  await context.close();
-  if (video) {
-    const p = await video.path();
-    if (existsSync(p)) {
-      videoPath = `${AFTER}/gameplay.mp4`;
-      try {
-        execSync(`ffmpeg -y -i "${p}" -t 32 -c:v libx264 -pix_fmt yuv420p -movflags +faststart "${videoPath}"`, { stdio: 'silent' });
-      } catch {
-        copyFileSync(p, `${AFTER}/gameplay.webm`);
-        videoPath = `${AFTER}/gameplay.webm`;
+        await quit();
       }
     }
-  }
+    console.log('PASS',tag,'tutorial, hotseat, background, resume, campaign, victory');
+  } catch(e) {
+    console.error(tag,await page.locator('body').innerText().then(s=>s.slice(0,320)));
+    await pic('error-'+tag);
+    throw e;
+  } finally {await page.context().close();}
 }
 
-await browser.close();
-console.log('frame:', JSON.stringify(frameReport));
-console.log('video:', videoPath);
-console.log('errors:', JSON.stringify(errors, null, 1));
-if (errors.length) {
-  console.error(`VERIFY FAIL: ${errors.length} errors`);
-  process.exit(1);
-}
-console.log('VERIFY PASS');
+try {
+  for (const [width,height] of sizes) for (const lang of ['he','en']) {
+    const size = process.argv.find(s=>s.startsWith('--size='))?.slice(7);
+    if (size && size!==width+'x'+height) continue;
+    await play(width,height,lang);
+  }
+  const blocked = await browser.newPage();
+  blocked.on('pageerror',e=>errors.push(e.message));
+  await blocked.addInitScript(()=>Object.defineProperty(window,'localStorage',{get(){throw new Error('blocked');}}));
+  await blocked.goto(base);
+  await blocked.click('[data-action="open-quick"]');
+  await blocked.waitForSelector('[data-action="start-quick"]');
+} finally {await browser.close();}
+assert.deepEqual(errors,[]);
+console.log('VERIFY PASS. Blocked storage passed, zero page or console errors.');

@@ -1,69 +1,60 @@
-/* Scorch service worker: app-shell offline cache.
- * Navigations and freshness-critical files (version.json, manifest, sw.js) are
- * network-first so a new deployment is never masked by a stale cache. Hashed
- * build assets are immutable and served cache-first. */
-const CACHE = 'scorch-v2';
-const SHELL = ['./', './index.html', './manifest.webmanifest', './favicon.svg'];
+// The production build fills in both placeholders from Vite's emitted files.
+const CACHE = 'scorch-__BUILD__';
+const SHELL = /* precache */ [];
+const urls = new Set(SHELL.map(path => new URL(path, self.location.href).href));
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).catch(() => null));
-  self.skipWaiting();
+async function asset(request) {
+  const response = await fetch(request);
+  // Some SPA servers answer an absent asset with the HTML fallback and status 200.
+  if (!response.ok || (!request.url.endsWith('/index.html') &&
+      response.headers.get('content-type')?.includes('text/html'))) {
+    throw Error('Missing asset');
+  }
+  return response;
+}
+
+self.addEventListener('install', event => {
+  event.waitUntil((async () => {
+    if (!urls.size) throw Error('Build the offline shell first');
+    const cache = await caches.open(CACHE);
+    await Promise.all([...urls].map(async url => {
+      const req = new Request(url, { cache: 'reload' });
+      await cache.put(req, await asset(req));
+    }));
+    await self.skipWaiting();
+  })());
 });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))),
-  );
-  self.clients.claim();
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(k => k.startsWith('scorch-') && k !== CACHE).map(k => caches.delete(k)));
+    await self.clients.claim();
+  })());
 });
 
-function isFreshFirst(url) {
-  const p = url.pathname;
-  return p.endsWith('/version.json') || p.endsWith('/sw.js') || p.endsWith('/manifest.webmanifest');
-}
-
-function isHashedAsset(url) {
-  return /\/assets\/.+-[A-Za-z0-9_-]{8,}\.(js|css|woff2?|png|svg|glb|webp)$/.test(url.pathname);
-}
-
-async function networkFirst(req) {
-  try {
-    const res = await fetch(req);
-    if (res && res.status === 200) {
-      const copy = res.clone();
-      caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => null);
-    }
-    return res;
-  } catch {
-    const cached = await caches.match(req);
-    return cached || caches.match('./index.html');
+async function respond(req) {
+  const cache = await caches.open(CACHE);
+  if (req.mode === 'navigate') {
+    try {
+      const page = await fetch(req, { cache: 'no-store' });
+      if (page.ok) return page;
+    } catch { /* offline */ }
+    return (await cache.match('./index.html')) || Response.error();
   }
-}
-
-async function cacheFirst(req) {
-  const cached = await caches.match(req);
-  if (cached) return cached;
-  const res = await fetch(req);
-  if (res && res.status === 200) {
-    const copy = res.clone();
-    caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => null);
+  if (urls.has(req.url)) {
+    const cached = await cache.match(req);
+    if (cached) return cached;
   }
-  return res;
+  try { return await asset(req); }
+  catch { return new Response(null, { status: 503 }); }
 }
 
-self.addEventListener('fetch', (event) => {
+self.addEventListener('fetch', event => {
   const req = event.request;
-  if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
-
-  if (req.mode === 'navigate' || isFreshFirst(url)) {
-    event.respondWith(networkFirst(req));
-    return;
-  }
-  if (isHashedAsset(url)) {
-    event.respondWith(cacheFirst(req));
-    return;
-  }
-  event.respondWith(networkFirst(req));
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  // Freshness checks must reach the network even while this worker controls the page.
+  if (url.pathname.endsWith('/version.json') || url.pathname.endsWith('/sw.js')) return;
+  event.respondWith(respond(req));
 });

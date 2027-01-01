@@ -38,6 +38,7 @@ describe('R13 free-for-all teams', () => {
     const s = createBattle({ mode: 'rumble', seed: 11, enemyCount: 3 });
     const teams = s.tanks.map((t) => t.team);
     expect(new Set(teams).size).toBe(4);
+    expect(new Set(s.tanks.map(t => t.marker)).size).toBe(4);
     s.tanks[0]!.alive = false; // player dies
     expect(checkVictory(s)).toBe(false); // 3 opponents still alive
     expect(s.winner).toBeNull();
@@ -50,6 +51,7 @@ describe('R13 team battle size', () => {
     expect(s.tanks.length).toBe(4);
     expect(s.tanks.filter((t) => t.team === 0).length).toBe(2);
     expect(s.tanks.filter((t) => t.team === 1).length).toBe(2);
+    expect(new Set(s.tanks.map(t => t.marker)).size).toBe(4);
   });
 });
 

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { launch, base, AFTER, TMP } from './browser.mjs';
 import { exchange, resume, aim } from './scenarios.mjs';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 
 const video = process.argv.includes('--video');
@@ -23,6 +23,17 @@ try {
     performance.now=()=>window.manual?time:now();
     window.takeControl=()=>{time=now();window.manual=true;};
     window.advance=()=>{time+=50;const batch=queue;queue=[];batch.forEach(fn=>fn(time));};
+  });
+  if (video) await page.addInitScript(()=>{
+    // Render the game's Web Audio effects on the same clock as the screenshots.
+    localStorage.setItem('scorch.settings',JSON.stringify({musicVol:0}));
+    window.audioTime=0;
+    window.AudioContext=class extends OfflineAudioContext {
+      constructor(){super(1,24000*23,24000);window.captureAudio=this;}
+      get currentTime(){return window.audioTime;}
+      resume(){return Promise.resolve();}
+      suspend(){return Promise.resolve();}
+    };
   });
   await page.goto(base);
   for(const arena of video?['desert']:['desert','snow','city','canyon','volcano']){
@@ -53,10 +64,11 @@ try {
         await page.mouse.move(110,430);
         await page.mouse.down();
       }
-      if(video && i>=340 && i<=354) await page.mouse.move(110+(i-339)*7,430-(i-339)*8);
+      if(video && i>=340 && i<=354) await page.mouse.move(110+(i-339)*17,430-(i-339)*8);
       if(video && i===355) await page.mouse.up();
       if(video && i===365) await page.evaluate(()=>document.querySelector('[data-action="fire"]').click());
       const state=await page.evaluate(()=>{
+        if (window.captureAudio) window.audioTime+=0.05;
         window.advance();
         const r=window.__scorchRenderer;
         return {hit:r.impactZoom,flight:r.projViews.size>0, turn:r.lastTurn};
@@ -84,7 +96,17 @@ try {
       }
     }
     if(!video)assert.equal(captures.size,5);
+    else {
+      const pcm=await page.evaluate(async()=>{
+        const buffer=await window.captureAudio.startRendering();
+        const bytes=new Uint8Array(buffer.getChannelData(0).buffer);
+        let raw='';
+        for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
+        return btoa(raw);
+      });
+      writeFileSync(TMP+'/effects.f32',Buffer.from(pcm,'base64'));
+    }
   }
 } finally {await browser.close();}
 assert.deepEqual(errors,[]);
-if(video)for(const length of [15,23])execFileSync('ffmpeg',['-loglevel','error','-y','-framerate','20','-i',frames+'/%04d.jpg','-t',String(length),'-c:v','libx264','-threads','3','-pix_fmt','yuv420p','-crf','17','-movflags','+faststart',AFTER+(length===15?'/two-hits.mp4':'/gameplay.mp4')]);
+if(video)for(const length of [15,23])execFileSync('ffmpeg',['-loglevel','error','-y','-framerate','20','-i',frames+'/%04d.jpg','-f','f32le','-ar','24000','-ac','1','-i',TMP+'/effects.f32','-c:a','aac','-b:a','96k','-t',String(length),'-c:v','libx264','-threads','3','-pix_fmt','yuv420p','-crf','17','-movflags','+faststart',AFTER+(length===15?'/two-hits.mp4':'/gameplay.mp4')]);

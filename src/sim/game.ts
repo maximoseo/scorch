@@ -1380,6 +1380,25 @@ export function serializeBattle(state: GameState): SavedBattle | null {
 }
 
 export function deserializeBattle(data: SavedBattle): GameState {
+  if (data.v !== 1 || !['aim', 'between'].includes(data.phase) ||
+      !['campaign', 'rumble', 'hotseat', 'duel'].includes(data.mode) ||
+      !Object.hasOwn(ARENAS, data.arena) || !Object.hasOwn(DIFFICULTIES, data.difficulty) ||
+      !Array.isArray(data.tanks) || data.tanks.length < 2 || data.tanks.length > 4 ||
+      !Array.isArray(data.order) || data.order.length !== data.tanks.length ||
+      new Set(data.order).size !== data.tanks.length || !Number.isInteger(data.turnIndex) ||
+      !data.tanks[data.order[data.turnIndex]!] ||
+      !Array.isArray(data.terrain.h) || data.terrain.h.length !== data.terrain.cols ||
+      !data.terrain.h.every(Number.isFinite) || !Number.isFinite(data.betweenLeft)) {
+    throw new Error('Invalid battle save');
+  }
+  const tanks = data.tanks.map((t, i) => {
+    if (t.id !== i || !data.order.includes(i) || !Object.hasOwn(TANK_CLASSES, t.cls) ||
+        !Object.hasOwn(WEAPONS, t.weapon) || ![t.x, t.y, t.hp, t.power, t.angle, t.fuel].every(Number.isFinite)) {
+      throw new Error('Invalid tank save');
+    }
+    // JSON converts unlimited ammo to null. A held drive button cannot survive a reload.
+    return { ...t, driveDir: 0 as const, ammo: { ...t.ammo, baby: Infinity } };
+  });
   const terrain = Terrain.fromData(data.terrain.cols, data.terrain.h, data.arena, data.terrain.bridges, data.terrain.lava);
   return {
     mode: data.mode,
@@ -1394,7 +1413,7 @@ export function deserializeBattle(data: SavedBattle): GameState {
     goal: data.goal,
     turnLimit: data.turnLimit,
     tower: data.tower,
-    tanks: data.tanks,
+    tanks,
     order: data.order,
     turnIndex: data.turnIndex,
     turn: data.turn,

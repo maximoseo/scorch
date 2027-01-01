@@ -27,7 +27,7 @@ export const STRINGS: Dict = {
   'mode.duel': { he: 'דו־קרב', en: 'Duel' },
   'mode.duel.desc': { he: 'אתה מול טנק אויב אחד.', en: 'You against one enemy tank.' },
   'mode.rumble': { he: 'כאוס', en: 'Rumble' },
-  'mode.rumble.desc': { he: 'אתה מול כמה טנקים בבת אחת.', en: 'You against several tanks at once.' },
+  'mode.rumble.desc': { he: '2–4 טנקים, בקבוצות או כולם נגד כולם.', en: '2–4 tanks, in teams or free for all.' },
   'mode.difficulty': { he: 'רמת אויב', en: 'Enemy difficulty' },
   'mode.options': { he: 'אפשרויות', en: 'Options' },
   'mode.tanks': { he: 'מספר טנקים', en: 'Tanks' },
@@ -170,7 +170,7 @@ export const STRINGS: Dict = {
   'update.reload': { he: 'טען מחדש', en: 'Reload' },
 
   'whatsnew.title': { he: 'מה חדש ב־Scorch {v}', en: "What's new in Scorch {v}" },
-  'whatsnew.sub': { he: 'עדכנו את המשחק — הנה מה שמחכה לכם.', en: 'You updated the game — here is what is new.' },
+  'whatsnew.sub': { he: 'עדכנו את המשחק — הנה מה שמחכה לכם.', en: 'See what changed in this update.' },
   'whatsnew.cta': { he: 'בואו נשחק', en: "Let's play" },
 
   'tutorial.title': { he: 'הדרכה קצרה', en: 'Quick tutorial' },

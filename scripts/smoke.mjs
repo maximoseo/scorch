@@ -1,12 +1,6 @@
-import { createRequire } from 'node:module';
-import { mkdirSync } from 'node:fs';
-const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.PLAYWRIGHT_PATH || '/home/gti/Projects/party-night/node_modules/playwright');
-const base = process.argv[2] || 'http://127.0.0.1:20020/';
-const out = '/tmp/scorch-smoke';
-mkdirSync(out, { recursive: true });
+import { launch, base, AFTER as out } from './browser.mjs';
 const errors = [];
-const browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'] });
+const browser = await launch();
 const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
 const page = await ctx.newPage();
 page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));

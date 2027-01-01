@@ -283,7 +283,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     id: 'airstrike',
     he: 'תקיפה אווירית',
     en: 'Airstrike',
-    descHe: 'מט חולף מעל נקודת הפגיעה ומטיל ארבע פצצות.',
+    descHe: 'מטוס חולף מעל נקודת הפגיעה ומטיל ארבע פצצות.',
     descEn: 'A plane sweeps over the impact point and drops four bombs.',
     kind: 'airstrike',
     radius: 40,

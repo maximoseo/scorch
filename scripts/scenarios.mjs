@@ -29,7 +29,9 @@ export function exchange(arena, mode='hotseat', weapon='baby') {
         let steps=0;
         while (test.phase==='flying' && steps++<480) sim.update(test,1/120);
         const hit=test.events.find(e=>e.type==='damage' && e.tankId===target.id);
+        if (weapon === 'nuke' && test.winner !== 'player') continue;
         if (hit && (!best || hit.amount>best.amount)) best={angle,power,weapon,amount:hit.amount,seconds:steps/120};
+        if (best && weapon === 'nuke') break;
         if (hit && hit.amount>=18 && hit.amount<60) break;
       }
       if (!best) break;
@@ -42,6 +44,21 @@ export function exchange(arena, mode='hotseat', weapon='baby') {
   }
   throw Error('No exchange in '+arena);
 }
+// Play through the first shot with P1 on their last six HP, and return the
+// exact score that the result card should show after P2's answering shot.
+export function hotseatFinish() {
+  const { save, shots } = exchange('desert');
+  const s = sim.deserializeBattle(save);
+  s.tanks[0].hp = 6;
+  sim.fireWeapon(s,shots[0]);
+  while (s.phase==='flying'||s.phase==='between') sim.update(s,1/120);
+  const turn = structuredClone(sim.serializeBattle(s));
+  sim.fireWeapon(s,shots[1]);
+  while (s.phase==='flying'||s.phase==='between') sim.update(s,1/120);
+  if (s.winner!=='p2') throw Error('Expected P2 to win');
+  return { turn, shot:shots[1], score:s.tanks[1] };
+}
+
 export async function aim(page,shot) {
   for(const prop of ['angle','power']) await page.locator(`[data-input="${prop}"]`).evaluate((el,value)=>{
     el.value=String(value); el.dispatchEvent(new Event('input',{bubbles:true}));

@@ -124,3 +124,6 @@ describe('resetCampaignProgress', () => {
     expect(r.ammo.missile).toBe(3);
   });
 });
+it('returns from quick setup to the main menu on Back', () => {
+  expect(backAction({ screen: 'menu', overlay: 'none', paused: false, resultShown: false, quick: true })).toBe('menu-main');
+});

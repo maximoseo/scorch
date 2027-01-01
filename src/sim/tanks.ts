@@ -120,7 +120,6 @@ export const PAINTS: PaintDef[] = [
  * even when two paints look similar. 0=triangle, 1=circle, 2=square, 3=diamond.
  */
 export const MARKER_SHAPES = ['triangle', 'circle', 'square', 'diamond'] as const;
-export type MarkerShape = (typeof MARKER_SHAPES)[number];
 
 /** Hebrew callsigns for the AI commanders (Latin kept for English). */
 export const CALLSIGNS_EN = ['ALFA', 'RUST', 'VEX', 'MOTH', 'ONYX', 'JACKAL'];

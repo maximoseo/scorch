@@ -381,6 +381,36 @@ describe('campaign', () => {
 });
 
 describe('save migration and battle resume', () => {
+  it('copies only known own keys and finite counts from either campaign format', () => {
+    const ammo = Object.create({ roller: 88 });
+    Object.assign(ammo, { missile: -4, nuke: NaN, fake: 999, shield: 2.2 });
+    const bad = Object.assign(Object.create({ wins: 11 }), {
+      v: 2, stage: Infinity, scrap: -300, battles: '5', paint: 'bad', tankClass: 'constructor',
+      stars: { 1: 13, 2: -5, 3: '3', 13: 1 }, ammo,
+    });
+    const fixed = migrateCampaignSave(bad);
+    expect(fixed).toMatchObject({ stage: 1, wins: 0, scrap: 0, battles: 0, tankClass: 'standard', paint: '#3fd6b6' });
+    expect(fixed.ammo).toEqual({ missile: 0, nuke: 0, shield: 2 });
+    expect(fixed.stars).toEqual({ 1: 3, 2: 0, 3: 0 });
+    expect(migrateCampaignSave({ ammo, stage: NaN }).ammo).toEqual(fixed.ammo);
+    expect(migrateCampaignSave(JSON.parse('{"v":2,"tankClass":"__proto__","ammo":{"__proto__":3}}')).ammo).toEqual({});
+    fixed.stars[1] = 2;
+    expect(migrateCampaignSave(null).stars).toEqual({});
+  });
+
+  it('restores unlimited ammo and releases held drive inputs across a real JSON round trip', () => {
+    const s = flatBattle(12);
+    currentTank(s).driveDir = 1;
+    const saved = JSON.parse(JSON.stringify(serializeBattle(s)));
+    const me = currentTank(deserializeBattle(saved));
+    expect(me.driveDir).toBe(0);
+    expect(me.ammo.baby).toBe(Infinity);
+    expect(() => deserializeBattle({ ...saved, phase: 'flying' })).toThrow();
+    expect(() => deserializeBattle({ ...saved, order: [0, 0] })).toThrow();
+    saved.tanks[0].weapon = 'constructor';
+    expect(() => deserializeBattle(saved)).toThrow();
+  });
+
   it('migrates a real 1.0.0 save', () => {
     const old = { stage: 3, scrap: 450, ammo: { missile: 2, roller: 1 }, done: false, wins: 2 };
     const m = migrateCampaignSave(old);

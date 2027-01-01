@@ -8,11 +8,11 @@ Systems were already green; this pass fixed the look, layout and copy.
   box while `cyl()` stayed full size — so hulls/turrets/tracks were half-size and
   the tanks looked like floating pieces. Fixed to `o.scale = size`.
 - Added a structural **touch test** (world-space AABB overlap with a small margin)
-  that fails the build if the turret, barrel or track does not touch its parent.
+  that fails Blender model generation if the turret, barrel or track does not touch its parent.
 - Barrel breech now starts inside the mantlet; hull meets the track guards; turret
   sits on the hull; tracks are one closed belt with links, road wheels, sprocket, idler.
-- GLBs reduced from ~600 KB to **171–208 KB** each (bevel segments 1, no link bevels,
-  fewer wheel verts, removed redundant hubs). All under 300 KB; ~1.8–2.2k tris each.
+- GLBs reduced from ~600 KB to **179–217 KB** each (bevel segments 1, no link bevels,
+  fewer wheel verts, removed redundant hubs). All under 300 KB; 1,816–2,216 triangles each.
 
 ## Review 1 — what changed
 - **A composition/contrast:** neutral tone mapping + lighter fog; bright saturated
@@ -45,8 +45,8 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
    → Added a difficulty-scaled predicted arc and a faint trace of your previous shot,
    plus drag-to-aim with live angle/power beside the finger and ±1° fine steps.
 3. **Strong weapon identity and always-visible turn state** (Worms W.M.D). → All 17
-   weapons have distinct flight/sound/impact; a weapon picker shows icon + one-line
-   effect + count; wind/turn/health/fuel stay on screen with nothing covering tanks.
+   weapons have launch or utility sounds. Related shells share some impact effects.
+   The picker shows an icon, effect and count. Wind, turn, health and fuel stay visible.
 4. **Driving is the game, with fuel/momentum and meaningful terrain** (Hills of
    Steel). → Fuel-limited driving with slope speed, steep walls, tilt, cliff falls and
    snow momentum; the AI drives to escape holes, gain line of sight or reach crates.
@@ -75,7 +75,7 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
 ## Reviews 7–9
 - **R7:** ridge foot extended far below valleys (no sky hole), wide irregular facets
   fading to the foot, ridges lower in the aim view so the barrel/aim dots stand on
-  sky, flight camera fits shooter+shell+target in the middle 70% and hides the
+  sky, flight camera pairs the shell with the shooter on ascent and the landing area on descent. It hides the
   distance label in flight, ridge-foot regression test.
 - **R8 (code):** localized + escaped update notes/author/version; the update dialog
   is deferred so it never replaces an open window or interrupts a shot, and returns
@@ -90,10 +90,20 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
   explosion (bright core fades in ~0.3 s, soft ring, no polygon disc); thinner
   arena-tinted ridge crest; glowing volcano cracks instead of triangle lines; canyon
   spawns pushed ≥60 off bridges and the bridge now has planks/posts/ropes; tablet HUD
-  scaled 1.25×; 30 s recording with slope driving, drag-aim, firing, impact and the
-  enemy turn. Stale proof files removed.
+  scaled 1.25×; recording with driving, drag-aim and firing.
 
-## Still weak / not verified (honest)
+## Reviews 12 and 13
+
+- The cutaway keeps its original soil strata under the new surface. This prevents a
+  rounded plug under the tracks. Damage labels use the victim's plate as the reference.
+- Blender exports all five models at a common track width. Only the battle renderer
+  applies the class scale. The barrel turns around the breech.
+- A resumed drive starts with the button released. Stage and ammunition data are
+  copied from known own keys. The build caches the complete set of offline assets.
+- The two recordings use the same 20 Hz stepped Chromium session and the game's
+  Web Audio effects. Frame pacing is measured separately during real-time play.
+
+## Verification limits
 - Frame time was measured under headless **software WebGL (SwiftShader)**, not a real
   device GPU; 60 fps on a mid-range Android is engineered for (low-poly ~2k tris/tank,
   one shadow light, capped particles, auto quality tiers) but not proven on hardware.
@@ -102,5 +112,5 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
   GLBs bundled) but not installed/launched on a device.
 - Desert ridges are deliberately cool/low-contrast against a warm dusk sky, so they
   read softer than the tanks; snow/canyon ridges separate more clearly.
-- Balance tournament avg match is short (~6 turns) because nukes/barrels are
-  decisive; within the required ≤40-turn bound but swingy by design.
+- With class armour and the Engineer's spare shield, 220 fixed-seed battles
+  averaged 13.5 turns. The longest took 27 turns. Every weapon was used.

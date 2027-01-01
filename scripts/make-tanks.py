@@ -1,7 +1,7 @@
 """Build five distinct, real-looking low-poly Scorch tank classes as GLBs.
 
 Run: blender --background --python scripts/make-tanks.py
-Outputs public/tanks/<class>.glb plus large multi-angle check renders in /tmp/tank-check.
+Outputs public/tanks/<class>.glb plus optional multi-angle renders in TANK_CHECK_DIR.
 All geometry is original procedural work. Parts are named for runtime animation:
 Body, Turret, Barrel, Muzzle, Track_L/R, Wheel_L/R#, Marker.
 
@@ -15,9 +15,10 @@ from mathutils import Vector, Matrix
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "public", "tanks")
-CHECK = "/tmp/tank-check"
+CHECK = os.environ.get("TANK_CHECK_DIR")
 os.makedirs(OUT, exist_ok=True)
-os.makedirs(CHECK, exist_ok=True)
+if CHECK:
+    os.makedirs(CHECK, exist_ok=True)
 IDENT = Matrix.Identity(4)
 
 
@@ -131,7 +132,6 @@ def track_side(side, sy, p, body, bp):
 
 def build(cls, p):
     clear()
-    s = p["scale"]
     hl, hw, hh = p["hullLen"], p["hullW"], p["hullH"]
     tz = hw / 2 + p["trackW"] / 2 + 0.05
     th = p["trackH"]
@@ -169,16 +169,17 @@ def build(cls, p):
           (tx - p["turretLen"] * 0.35, -tw * 0.3, ty + p["turretH"] / 2 + p["antenna"] / 2), tp, turret, tp)
     place(box("Decal", (0.5, 0.04, 0.5), DECAL, bevel=0.0), (tx, tw / 2 + 0.02, ty), tp, turret, tp)
 
-    # barrel (origin at turret centre so it pitches around the breech)
+    # Pitch the gun and all its children about the breech inside the mantlet.
     bl = p["barrelLen"]
     bx = p["turretLen"] / 2 - 0.3  # breech starts inside the mantlet
+    breech = (tx + bx, 0, ty)
     barrel = cyl("Barrel", p["barrelR"], bl, BARREL, axis='X', verts=12)
-    place(barrel, (tx + bx + bl / 2, 0, ty), tp, turret, tp)
+    place(barrel, (tx + bx + bl / 2, 0, ty), breech, turret, tp)
     mb = cyl("Muzzle", p["barrelR"] * 1.6, 0.5, DETAIL, axis='X', verts=12)
-    place(mb, (tx + bx + bl, 0, ty), tp, barrel, tp)
+    place(mb, (tx + bx + bl, 0, ty), breech, barrel, breech)
     for k in range(2):
         place(box(f"Slot{k}", (0.12, p["barrelR"] * 3.4, p["barrelR"] * 1.2), RUBBER, bevel=0.0),
-              (tx + bx + bl - 0.1 + k * 0.2, 0, ty), tp, barrel, tp)
+              (tx + bx + bl - 0.1 + k * 0.2, 0, ty), breech, barrel, breech)
 
     if cls == "heavy":
         for sy in (tz + p["trackW"] / 2 + 0.06, -tz - p["trackW"] / 2 - 0.06):
@@ -191,7 +192,7 @@ def build(cls, p):
         place(box("Spade", (0.5, hw * 0.8, 0.7), DETAIL, bevel=0.04, rot=(0, math.radians(20), 0)),
               (-hl * 0.5, 0, hull_z - hh * 0.3), (-hl * 0.5, 0, hull_z - hh * 0.3), body, bp)
         place(box("Recoil", (1.2, p["barrelR"] * 4, p["barrelR"] * 4), PAINT_DARK, bevel=0.04),
-              (tx + bx + 0.6, 0, ty), tp, barrel, tp)
+              (tx + bx + 0.6, 0, ty), breech, barrel, breech)
     if cls == "engineer":
         place(box("Crane", (2.4, 0.24, 0.24), DETAIL, bevel=0.03, rot=(0, math.radians(-28), 0)),
               (-hl * 0.15, hw * 0.32, hull_z + hh / 2 + 0.6), (-hl * 0.15, hw * 0.32, hull_z + hh / 2 + 0.6), body, bp)
@@ -212,7 +213,8 @@ def build(cls, p):
 
     # Bake the world scale uniformly into every part's geometry AND location so
     # the hierarchy stays consistent (node scales remain 1; pivots stay correct).
-    U = 10 * s
+    # Track length is the reference. Only TankView applies the class size.
+    U = 50 / p["trackLen"]
     for o in bpy.data.objects:
         if o.type == 'MESH' and o.data is not None:
             o.data.transform(Matrix.Scale(U, 4))
@@ -232,7 +234,12 @@ def build(cls, p):
         return all(amin[i] <= bmax[i] + margin and bmin[i] <= amax[i] + margin for i in range(3))
 
     assert touches(turret, body), f"{cls}: turret floats above hull"
-    assert touches(barrel, turret), f"{cls}: barrel detached from turret"
+    for degrees in (0, 45, 90):
+        barrel.rotation_euler.y = -math.radians(degrees)
+        bpy.context.view_layer.update()
+        assert touches(barrel, turret, 0), f"{cls}: detached gun at {degrees}"
+    barrel.rotation_euler.y = 0
+    bpy.context.view_layer.update()
     assert touches(bpy.data.objects["Track_L"], body), f"{cls}: track detached from hull"
 
     total = sum(tris(o) for o in bpy.data.objects if o.type == 'MESH')
@@ -284,19 +291,19 @@ def render_checks(cls):
 
 
 CLASSES = {
-    "standard": dict(scale=1.0, hullLen=4.6, hullW=2.2, hullH=1.0, trackLen=5.0, trackH=1.1, trackW=0.7,
+    "standard": dict(hullLen=4.6, hullW=2.2, hullH=1.0, trackLen=5.0, trackH=1.1, trackW=0.7,
                      wheelR=0.46, wheels=5, links=9, turretLen=2.0, turretW=1.5, turretH=0.9,
                      barrelLen=3.0, barrelR=0.16, antenna=1.2),
-    "scout": dict(scale=0.88, hullLen=3.8, hullW=1.8, hullH=0.8, trackLen=4.2, trackH=0.9, trackW=0.55,
+    "scout": dict(hullLen=3.8, hullW=1.8, hullH=0.8, trackLen=4.2, trackH=0.9, trackW=0.55,
                   wheelR=0.4, wheels=4, links=8, turretLen=1.5, turretW=1.2, turretH=0.7,
                   barrelLen=2.4, barrelR=0.11, antenna=1.8),
-    "heavy": dict(scale=1.18, hullLen=5.4, hullW=2.7, hullH=1.25, trackLen=5.9, trackH=1.35, trackW=0.9,
+    "heavy": dict(hullLen=5.4, hullW=2.7, hullH=1.25, trackLen=5.9, trackH=1.35, trackW=0.9,
                   wheelR=0.55, wheels=6, links=11, turretLen=2.5, turretW=1.9, turretH=1.1,
                   barrelLen=3.2, barrelR=0.24, antenna=0.9),
-    "artillery": dict(scale=1.0, hullLen=4.8, hullW=2.2, hullH=1.0, trackLen=5.2, trackH=1.1, trackW=0.7,
+    "artillery": dict(hullLen=4.8, hullW=2.2, hullH=1.0, trackLen=5.2, trackH=1.1, trackW=0.7,
                       wheelR=0.46, wheels=5, links=9, turretLen=1.7, turretW=1.4, turretH=0.8,
                       barrelLen=5.0, barrelR=0.17, antenna=1.0),
-    "engineer": dict(scale=1.05, hullLen=4.8, hullW=2.3, hullH=1.05, trackLen=5.2, trackH=1.15, trackW=0.75,
+    "engineer": dict(hullLen=4.8, hullW=2.3, hullH=1.05, trackLen=5.2, trackH=1.15, trackW=0.75,
                      wheelR=0.48, wheels=5, links=9, turretLen=1.8, turretW=1.5, turretH=0.85,
                      barrelLen=2.2, barrelR=0.15, antenna=1.1),
 }
@@ -304,5 +311,6 @@ CLASSES = {
 if __name__ == "__main__":
     for cls, p in CLASSES.items():
         build(cls, p)
-        render_checks(cls)
+        if CHECK:
+            render_checks(cls)
     print("[tank] done")

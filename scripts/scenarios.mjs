@@ -1,0 +1,49 @@
+// Prepare reproducible saves with the real simulator, without shipping QA hooks.
+import { build } from 'esbuild';
+const bundle = await build({entryPoints:['src/sim/game.ts'],bundle:true,write:false,format:'esm'});
+const sim = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+export function battle(options) {
+  return sim.serializeBattle(sim.createBattle({mode:'hotseat',seed:26,...options}));
+}
+export async function resume(page, save) {
+  if (await page.locator('#battle-canvas').count()) await page.reload();
+  await page.evaluate(save => localStorage.setItem('scorch.battle',JSON.stringify(save)), save);
+  await page.reload();
+  await page.click('[data-action="continue-battle"]');
+  await page.waitForFunction(() => window.__scorchRenderer?.tankViews.get(0)?.rig.getObjectByName('Muzzle'), null, {timeout:10000});
+}
+
+// Find actual shots for each seeded arena, including a reply from the far tank.
+export function exchange(arena, mode='hotseat', weapon='baby') {
+  for (let seed=1; seed<=60; seed++) {
+    const s = sim.createBattle({mode,stage:mode==='campaign'?1:4,seed,arena,windStrength:'calm'});
+    const save = structuredClone(sim.serializeBattle(s));
+    const shots=[];
+    for (let n=0; n<(mode==='hotseat'?2:1); n++) {
+      const t = sim.currentTank(s);
+      const target = s.tanks.find(other=>other.team!==t.team);
+      let best = null;
+      for (let angle=30; angle<=55; angle+=2) for (let power=34; power<=76; power++) {
+        const test = sim.deserializeBattle(structuredClone(sim.serializeBattle(s)));
+        if (!sim.fireWeapon(test,{weapon,angle,power})) break;
+        let steps=0;
+        while (test.phase==='flying' && steps++<480) sim.update(test,1/120);
+        const hit=test.events.find(e=>e.type==='damage' && e.tankId===target.id);
+        if (hit && (!best || hit.amount>best.amount)) best={angle,power,weapon,amount:hit.amount,seconds:steps/120};
+        if (hit && hit.amount>=18 && hit.amount<60) break;
+      }
+      if (!best) break;
+      sim.fireWeapon(s,best);
+      while(s.phase==='flying'||s.phase==='between') sim.update(s,1/120);
+      shots.push(best);
+      if (s.winner) break;
+    }
+    if (shots.length===(mode==='hotseat'?2:1)) return {save,shots};
+  }
+  throw Error('No exchange in '+arena);
+}
+export async function aim(page,shot) {
+  for(const prop of ['angle','power']) await page.locator(`[data-input="${prop}"]`).evaluate((el,value)=>{
+    el.value=String(value); el.dispatchEvent(new Event('input',{bubbles:true}));
+  },shot[prop]);
+}

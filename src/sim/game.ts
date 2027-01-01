@@ -337,7 +337,7 @@ export function createBattle(opts: BattleOptions): GameState {
       fuelMax: cd.fuel,
       driveDir: 0,
       driveVel: 0,
-      tilt: 0,
+      tilt: clamp(Math.atan(terrain.slope(x)), -0.6, 0.6),
       fallVy: null,
       fallFrom: 0,
       aiDrive: null,
@@ -834,12 +834,16 @@ function explode(
     if (b.alive && Math.hypot(b.x - x, b.y - y) < radius * 1.15) explodeBarrel(state, b, ownerId);
   }
 
+  for (const b of state.barrels) if (b.alive) b.y = state.terrain.y(b.x);
+  for (const c of state.crates) if (c.landed) c.y = state.terrain.y(c.x) - 8;
+  if (state.tower) state.tower.y = state.terrain.y(state.tower.x);
   // Settle tanks onto the reshaped ground.
   for (const t of state.tanks) {
     if (!t.alive) continue;
     const ny = state.terrain.y(t.x);
     const fall = ny - t.y;
     t.y = ny;
+    t.tilt = clamp(Math.atan((state.terrain.y(t.x + 20) - state.terrain.y(t.x - 20)) / 40), -0.6, 0.6);
     if (fall > 4) {
       if (fall > 140) {
         emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
@@ -1126,7 +1130,7 @@ function stepDrive(state: GameState, t: Tank, h: number): void {
       if (b.alive && Math.abs(b.x - t.x) < 20) explodeBarrel(state, b, t.id);
     }
   } else {
-    t.tilt = clamp(Math.atan(state.terrain.slope(t.x)), -0.6, 0.6);
+    t.tilt = clamp(Math.atan((state.terrain.y(t.x + 20) - state.terrain.y(t.x - 20)) / 40), -0.6, 0.6);
     if (t.aiDrive) {
       t.aiDrive.stuck = (t.aiDrive.stuck ?? 0) + h;
       if (t.aiDrive.stuck > 0.25) t.aiDrive = null;

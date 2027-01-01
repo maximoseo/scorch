@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ARENAS, type ArenaId } from '../sim/arenas';
 import type { GameEvent, GameState, Projectile, Tank } from '../sim/game';
 import { previewArc } from '../sim/game';
-import { TANK_CLASSES } from '../sim/tanks';
+import { TANK_CLASSES, MARKER_SHAPES } from '../sim/tanks';
 import { WORLD } from '../sim/terrain';
 import { WEAPONS, type WeaponId } from '../sim/weapons';
 
@@ -64,7 +64,7 @@ class PointCloud {
         varying float vA; varying vec3 vC;
         void main(){
           float d = length(gl_PointCoord - 0.5);
-          float a = vA * smoothstep(0.5, 0.12, d);
+          float a = vA * (1.0 - smoothstep(0.12, 0.5, d));
           if (a < 0.01) discard;
           gl_FragColor = vec4(vC, a);
         }`,
@@ -313,23 +313,25 @@ class TankView {
   private susp = 0;
   private suspV = 0;
   private wheelSpin = 0;
+  private wheelX: number;
   private dead = false;
   readonly tank: Tank;
 
   constructor(tank: Tank, name: string, tread: THREE.Texture) {
     this.tank = tank;
+    this.wheelX = tank.x;
     this.group.add(this.rig);
     const size = TANK_CLASSES[tank.cls].size;
     this.group.scale.setScalar(size);
 
     // colour-blind-safe seat marker
-    const shape = tank.marker % 4;
+    const shape = MARKER_SHAPES[tank.marker % MARKER_SHAPES.length];
     const mgeo =
-      shape === 0
+      shape === 'triangle'
         ? new THREE.ConeGeometry(5, 8, 3)
-        : shape === 1
+        : shape === 'circle'
           ? new THREE.SphereGeometry(4.4, 12, 8)
-          : shape === 2
+          : shape === 'square'
             ? new THREE.BoxGeometry(7, 7, 2)
             : new THREE.OctahedronGeometry(5, 0);
     const mmat = new THREE.MeshBasicMaterial({ color: tank.paint });
@@ -349,7 +351,7 @@ class TankView {
     this.barTex.colorSpace = THREE.SRGBColorSpace;
     this.bar = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.barTex, transparent: true, depthTest: false }));
     this.bar.scale.set(78, 24, 1);
-    this.bar.position.set(0, 78, 0);
+    this.bar.position.set(0, tank.cls === 'artillery' ? 94 : 80, 0);
     this.group.add(this.bar);
 
     this.shield = new THREE.Mesh(
@@ -376,10 +378,11 @@ class TankView {
     tur.castShadow = true;
     this.rig.add(tur);
     const bar = new THREE.Mesh(new THREE.BoxGeometry(32, 3.4, 3.4), new THREE.MeshStandardMaterial({ color: '#8a8580', metalness: 0.7, roughness: 0.35 }));
-    bar.position.set(16, 0, 0);
+    bar.geometry.translate(16, 0, 0);
+    bar.position.set(7, 0, 0);
     tur.add(bar);
     this.barrel = bar;
-    this.barrelBaseX = 16;
+    this.barrelBaseX = 7;
     const tm = new THREE.MeshStandardMaterial({ color: '#141416', roughness: 0.85, map: tread });
     for (const sz of [12, -12]) {
       const tr = new THREE.Mesh(new THREE.BoxGeometry(50, 10, 6), tm);
@@ -418,7 +421,10 @@ class TankView {
         (mesh.material as THREE.MeshStandardMaterial).fog = false;
       }
       if (o.name.startsWith('Wheel')) this.wheels.push(o);
-      if (o.name === 'Barrel') this.barrel = o;
+      if (o.name === 'Barrel') {
+        this.barrel = o;
+        this.barrelBaseX = o.position.x;
+      }
     });
     this.rig.add(clone);
     if (this.dead) this.applyWreck();
@@ -474,9 +480,10 @@ class TankView {
     this.suspV -= 26;
   }
 
-  update(dt: number, time: number, active: boolean, groundY: number, name: string): void {
+  update(dt: number, time: number, active: boolean, alpha: number, name: string): void {
     const t = this.tank;
-    this.group.position.set(t.x, Y(t.y), 0);
+    const lerp = t.driveVel || t.fallVy !== null ? alpha : 1;
+    this.group.position.set(t.prevX + (t.x - t.prevX) * lerp, Y(t.prevY + (t.y - t.prevY) * lerp), 0);
     this.group.rotation.y = t.facing === 1 ? 0 : Math.PI;
 
     if (!t.alive) {
@@ -497,7 +504,7 @@ class TankView {
     this.suspV += (target - this.susp) * 90 * dt - this.suspV * 8 * dt;
     this.susp += this.suspV * dt;
     const idle = Math.sin(time * 22 + t.id * 3) * 0.35;
-    this.rig.position.y = this.susp + idle;
+    this.rig.position.set(-this.recoil * 0.48, this.susp + idle, 0);
     this.rig.rotation.z = -t.tilt * t.facing;
 
     // turret/barrel ease into place
@@ -505,23 +512,28 @@ class TankView {
     this.visAngle += (want - this.visAngle) * Math.min(1, dt * 12);
     if (this.barrel) {
       this.recoil = Math.max(0, this.recoil - dt * 34);
-      this.barrel.rotation.z = (this.visAngle * Math.PI) / 180;
-      this.barrel.position.x = this.barrelBaseX - this.recoil;
+      // Elevation is measured from the horizon, including on a slope.
+      const pitch = (this.visAngle * Math.PI) / 180 - this.rig.rotation.z;
+      this.barrel.rotation.z = pitch;
+      this.barrel.position.x = this.barrelBaseX - Math.cos(pitch) * this.recoil;
+      this.barrel.position.y = -Math.sin(pitch) * this.recoil;
     }
 
     // wheels + tracks roll with movement
-    const dx = t.x - t.prevX;
-    this.wheelSpin += dx / 6;
+    const dx = t.x - this.wheelX;
+    this.wheelX = t.x;
+    this.wheelSpin += t.facing * dx / 6;
     for (const w of this.wheels) w.rotation.z = -this.wheelSpin;
     for (const tr of this.tracks) {
       const m = tr.material as THREE.MeshStandardMaterial;
       if (m.map) m.map.offset.x = -this.wheelSpin * 0.16;
     }
 
-    this.marker.position.y = 62 + Math.sin(time * 3 + t.id) * 1.5;
+    this.marker.position.x = -Math.max(0, this.visAngle - 62) * 0.68;
+    this.marker.position.y = this.bar.position.y - 18 + Math.sin(time * 3 + t.id) * 1.5;
     this.marker.rotation.y = time * 0.8;
     (this.bar.material as THREE.SpriteMaterial).opacity = active ? 1 : 0.82;
-    void groundY;
+
   }
 
   dispose(): void {
@@ -649,6 +661,8 @@ export class Renderer {
   private terrainTop: THREE.Mesh | null = null;
   private rim: THREE.Line | null = null;
   private origH: Float32Array = new Float32Array(0);
+  private fieldObjects = new Map<string, THREE.Group>();
+  private surface = new Float32Array(0);
   private bridgeMeshes: THREE.Group[] = [];
   private lavaMeshes: THREE.Mesh[] = [];
   private props = new THREE.Group();
@@ -1135,6 +1149,7 @@ export class Renderer {
     if (this.rim) this.scene.remove(this.rim);
     const cols = Math.floor(WORLD.w / WORLD.step) + 1;
     this.origH = new Float32Array(cols);
+    this.surface = new Float32Array(cols);
     const rows = 8;
     const pos = new Float32Array(cols * rows * 3);
     const col = new Float32Array(cols * rows * 3);
@@ -1255,9 +1270,10 @@ export class Renderer {
     if (this.stones) {
       for (let i = 0; i < this.stoneData.length; i++) {
         const d = this.stoneData[i]!;
-        this.detailDummy.position.set(d.x, Y(t.y(d.x) + d.depth), 1);
+        const y = this.origH[Math.round(d.x / WORLD.step)]! + d.depth;
+        this.detailDummy.position.set(d.x, Y(y), 1);
         this.detailDummy.rotation.set(d.rot, d.rot * 0.6, 0);
-        this.detailDummy.scale.setScalar(d.s);
+        this.detailDummy.scale.setScalar(y > t.groundY(d.x) + d.s ? d.s : 0);
         this.detailDummy.updateMatrix();
         this.stones.setMatrixAt(i, this.detailDummy.matrix);
       }
@@ -1266,7 +1282,7 @@ export class Renderer {
     const cols = Math.floor(WORLD.w / WORLD.step) + 1;
     for (const { line, offset } of this.strataLines) {
       const pos = line.geometry.attributes.position as THREE.BufferAttribute;
-      for (let i = 0; i < cols; i++) pos.setXYZ(i, i * WORLD.step, Y(t.h[i]! + offset), 0.8);
+      for (let i = 0; i < cols; i++) pos.setXYZ(i, i * WORLD.step, Y(Math.max(this.origH[i]! + offset, t.h[i]! + 2)), 0.8);
       pos.needsUpdate = true;
     }
     for (const child of this.detail.children) {
@@ -1290,6 +1306,13 @@ export class Renderer {
   private syncTerrain(state: GameState): void {
     if (!this.terrainGeo || !this.terrainMesh || !this.terrainTop || !this.rim) return;
     const t = state.terrain;
+    for (const prop of this.props.children) {
+      prop.position.y = Y(t.y(prop.position.x));
+      prop.visible = !state.tanks.some(tk => tk.alive && Math.abs(tk.x - prop.position.x) < 48);
+    }
+    // Camera motion does not change the terrain. Rebuild only on deformation.
+    if (this.surface.every((h, i) => h === t.h[i])) return;
+    this.surface.set(t.h);
     const a = ARENAS[this.arena];
     const { pos, col, cols, rows } = this.terrainGeo;
     const cTop = hex(a.strata[0]), cEarth = hex(a.strata[1]), cRock = hex(a.strata[2]), cFresh = hex(a.strata[3]);
@@ -1303,7 +1326,13 @@ export class Renderer {
       const carved = surf > this.origH[i]! + 3;
       for (let r = 0; r < rows; r++) {
         const v = (i * rows + r) * 3;
-        const wy = Math.min(WORLD.h + 340, surf + depths[r]!);
+        // Excavate the original strata. Extruding a full topsoil band under
+        // each circular notch produced a dark round lobe below the tracks.
+        const freshEdge = surf + 2;
+        const depth = carved && r > 0
+          ? Math.max(freshEdge, this.origH[i]! + depths[r]!)
+          : surf + depths[r]!;
+        const wy = Math.min(WORLD.h + 1200, depth);
         pos[v] = x;
         pos[v + 1] = Y(wy);
         const b = band[r]!;
@@ -1333,12 +1362,63 @@ export class Renderer {
     for (let i = 0; i < cols; i++) rimPos.setXYZ(i, i * WORLD.step, Y(t.h[i]!), 1);
     rimPos.needsUpdate = true;
 
-    for (const prop of this.props.children) {
-      prop.position.y = Y(t.y(prop.position.x));
-      // hide a prop a tank is driving into so it never stands through the tank
-      prop.visible = !state.tanks.some((tk) => tk.alive && Math.abs(tk.x - prop.position.x) < 48);
-    }
     this.updateDetail(state);
+  }
+
+  /** The player must see the same hazards and supplies the AI can see. */
+  private syncFieldObjects(state: GameState): void {
+    for (const g of this.fieldObjects.values()) g.visible = false;
+    const show = (key: string, x: number, y: number, build: (group: THREE.Group) => void) => {
+      let group = this.fieldObjects.get(key);
+      if (!group) {
+        group = new THREE.Group();
+        build(group);
+        this.scene.add(group);
+        this.fieldObjects.set(key, group);
+      }
+      group.visible = true;
+      group.position.set(x, Y(y), 1);
+      return group;
+    };
+    const part = (g: THREE.Group, geometry: THREE.BufferGeometry, color: string, x: number, y: number, z = 0) => {
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({color, fog: false}));
+      mesh.position.set(x, y, z);
+      g.add(mesh);
+      return mesh;
+    };
+    for (const b of state.barrels) if (b.alive) {
+      show(`barrel-${b.id}`, b.x, b.y, g => {
+        part(g, new THREE.CylinderGeometry(7, 7, 19, 12), '#d43a24', 0, 9);
+        for (const h of [2, 16]) part(g, new THREE.CylinderGeometry(7.6, 7.6, 2, 12), '#27252c', 0, h);
+        part(g, new THREE.BoxGeometry(5, 5, 1), '#ffe156', 0, 9, 7).rotation.z = Math.PI / 4;
+      });
+    }
+    if (state.tower?.hp) {
+      const tower = state.tower;
+      const g = show('tower', tower.x, tower.y, g => {
+        part(g, new THREE.BoxGeometry(22, 40, 16), '#758692', 0, 20);
+        part(g, new THREE.BoxGeometry(30, 8, 20), '#243347', 0, 41);
+        part(g, new THREE.BoxGeometry(2, 25, 2), '#31343a', 0, 56);
+        part(g, new THREE.BoxGeometry(17, 10, 1), '#54eedb', 8, 63);
+        part(g, new THREE.BoxGeometry(20, 4, 1), '#5ee6a8', 0, 30, 9).name = 'health';
+      });
+      g.getObjectByName('health')!.scale.x = tower.hp / tower.maxHp;
+    }
+    state.crates.forEach((c, i) => {
+      const g = show(`supply-${i}-${c.kind}`, c.x, c.y, g => {
+        const color = { repair:'#4be0a4', ammo:'#ffc85d', fuel:'#68b1ff' }[c.kind];
+        part(g, new THREE.BoxGeometry(20, 16, 13), '#3a2c29', 0, 0);
+        for (const x of [-8, 8]) part(g, new THREE.BoxGeometry(3, 17, 14), color, x, 0);
+        part(g, new THREE.BoxGeometry(9, 3, 1), color, 0, 0, 7);
+        if (c.kind === 'repair') part(g, new THREE.BoxGeometry(3, 9, 1), color, 0, 0, 7);
+        const chute = new THREE.Group();
+        chute.name = 'chute';
+        g.add(chute);
+        part(chute, new THREE.SphereGeometry(21, 14, 7, 0, Math.PI * 2, 0, Math.PI / 2), '#fff1ce', 0, 29).scale.y = 0.7;
+        for (const side of [-1, 1]) part(chute, new THREE.BoxGeometry(1, 26, 1), '#fff1ce', side * 14, 18).rotation.z = -side * 0.51;
+      });
+      g.getObjectByName('chute')!.visible = !c.landed;
+    });
   }
 
   private buildBridgesLava(): void {
@@ -1428,7 +1508,7 @@ export class Renderer {
           if (v) v.kick();
           this.sparkBurst(ev.x, ev.y, ev.killed ? '#ff6b6b' : '#ffe0a3', ev.killed ? 22 : 8, 220);
           const victim = state.tanks[ev.tankId]!;
-          this.spawnDamageText(victim.x, victim.y - 92 * TANK_CLASSES[victim.cls].size, ev.amount, ev.killed);
+          this.spawnDamageText(victim.x, victim.y - (victim.cls === 'artillery' ? 106 : 92) * TANK_CLASSES[victim.cls].size, ev.amount, ev.killed);
           break;
         }
         case 'burn':
@@ -1530,7 +1610,7 @@ export class Renderer {
     const big = r >= 90;
     this.shake = Math.max(this.shake, Math.min(26, 3 + r * 0.12));
     this.flash = Math.max(this.flash, big ? 0.3 : r > 55 ? 0.16 : 0.08);
-    this.impactZoom = 0.95;
+    this.impactZoom = 0.78;
     this.impactX = x;
     this.impactY = y;
     const sy = Math.min(y, state.terrain.y(x));
@@ -1554,7 +1634,7 @@ export class Renderer {
     // soft crater heat glow that cools over a few seconds
     const glowDecal = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#ff6a2a', transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
     glowDecal.position.set(x, Y(state.terrain.y(x)) + 2, 1);
-    glowDecal.scale.set(r * 1.6, r * 0.9, 1);
+    glowDecal.scale.set(r * 0.8, r * 0.10, 1);
     this.scene.add(glowDecal);
     this.effects.push({ obj: glowDecal, life: 0, max: 3.5, kind: 'glow', r });
 
@@ -1564,8 +1644,8 @@ export class Renderer {
       const a = Math.random() * Math.PI * 2;
       const sp = (0.3 + Math.random() * 0.8) * r * 0.8;
       this.soft.emit({
-        x: x + Math.cos(a) * r * 0.15, y: sy + Math.sin(a) * r * 0.1, z: 2 + Math.random() * 8,
-        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - r * 0.3, vz: (Math.random() - 0.5) * 20,
+        x: x + Math.cos(a) * r * 0.15, y: sy + Math.sin(a) * r * 0.1, z: -3,
+        vx: Math.cos(a) * sp, vy: -Math.abs(Math.sin(a) * sp) - r * 0.3, vz: 0,
         life: 0, max: 1 + Math.random() * 1.2 + (big ? 0.8 : 0), size: 12 + Math.random() * r * 0.24,
         r: 0.28, g: 0.22, b: 0.2, grav: -12, drag: 0.7, grow: 2.4,
       });
@@ -1622,7 +1702,7 @@ export class Renderer {
     const { x, y, size } = this.lastCur;
     const pts: Array<[number, number]> = [
       [x - 34 * size, y + 4], [x + 34 * size, y + 4],
-      [x - 39 * size, y - 95 * size], [x + 39 * size, y - 95 * size],
+      [x - 39 * size, y - 106 * size], [x + 39 * size, y - 106 * size],
     ];
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
     for (const [wx, wy] of pts) {
@@ -1659,9 +1739,9 @@ export class Renderer {
     const freeH = Math.max(80, this.cssH - this.hudTop - this.hudBottom);
     const midY = this.hudTop + freeH / 2;
     const base = Math.max(this.cssW / 920, this.cssH / 500, 1.95);
-    let targetScale = Math.min(base, freeH / (132 * size));
+    let targetScale = Math.min(base, freeH / (144 * size));
     let tx = cur.x;
-    let centerY = cur.y - 40 * size;
+    let centerY = cur.y - 47 * size;
     const changed = this.lastTurn !== state.turn;
     this.lastTurn = state.turn;
 
@@ -1670,7 +1750,7 @@ export class Renderer {
     // the camera away from a landing, including a shot that fell short.
     const framePair = (x: number, y: number, anchor: Tank, impact: boolean) => {
       const extent = TANK_CLASSES[anchor.cls].size;
-      const top = Math.min(y - 28, anchor.y - (impact ? 145 : 100) * extent);
+      const top = Math.min(y - 28, anchor.y - (impact ? 153 : 110) * extent);
       const bottom = Math.max(y + 30, anchor.y + 22);
       tx = (x + anchor.x) / 2;
       centerY = (top + bottom) / 2;
@@ -1739,8 +1819,10 @@ export class Renderer {
     if (this.frameAvg > 26 && this.quality === 'high') this.setQuality('medium');
     else if (this.frameAvg > 34 && this.quality === 'medium') this.setQuality('low');
 
+    if (reduce) this.shake = 0;
     this.syncTerrain(state);
     this.syncBridgesLava(state);
+    this.syncFieldObjects(state);
     this.updateCamera(state, dt);
     const curT = state.tanks[state.order[state.turnIndex]!]!;
     this.lastCur = { x: curT.x, y: curT.y, size: TANK_CLASSES[curT.cls].size };
@@ -1754,7 +1836,7 @@ export class Renderer {
         this.tankViews.set(t.id, v);
         this.scene.add(v.group);
       }
-      v.update(dt, this.time, t.id === curId && state.phase !== 'over', state.terrain.y(t.x), nameFor(t));
+      v.update(dt, this.time, t.id === curId && state.phase !== 'over', opts.alpha ?? 1, nameFor(t));
       // damage smoke
       if (t.alive && t.hp / t.maxHp < 0.35 && Math.random() < 0.3) {
         this.soft.emit({
@@ -1829,7 +1911,7 @@ export class Renderer {
     this.soft.update(dt, state.wind);
     this.glow.update(dt, state.wind);
     this.debris.update(dt, (x) => state.terrain.y(x));
-    this.updateEffects(dt);
+    this.updateEffects(dt, state);
 
     this.shake = Math.max(0, this.shake - dt * 34 - this.shake * dt * 3.5);
     this.flash = Math.max(0, this.flash - dt * 2.2);
@@ -1843,7 +1925,12 @@ export class Renderer {
     const t = state.tanks[state.order[state.turnIndex]!]!;
     const show = enabled && state.phase === 'aim' && t.human && t.weapon !== 'shield' && t.weapon !== 'emp';
     if (show) {
-      const arc = previewArc(state);
+      const size = TANK_CLASSES[t.cls].size;
+      const plate = t.y - (t.cls === 'artillery' ? 94 : 80) * size;
+      const arc = previewArc(state).filter(p => {
+        if (Math.abs(p.x - t.x) < 42 * size && Math.abs(p.y - plate) < 23 * size) return false;
+        return Math.hypot(p.x - t.x, p.y - t.y + 22) > (t.cls === 'artillery' ? 54 : 40) * size;
+      });
       this.aimEdge.set(arc, 13);
       this.aimFill.set(arc, 8);
     } else {
@@ -1895,22 +1982,26 @@ export class Renderer {
     }
   }
 
-  private updateEffects(dt: number): void {
+  private updateEffects(dt: number, state: GameState): void {
     const keep: Effect[] = [];
     for (const e of this.effects) {
       e.life += dt;
       const t = e.life / e.max;
       if (t >= 1) {
         this.scene.remove(e.obj);
+        const material = (e.obj as THREE.Sprite).material;
+        if (e.kind === 'text') material.map?.dispose();
+        material.dispose();
         continue;
       }
       if (e.kind === 'fireball') {
-        e.obj.scale.setScalar(e.r * (0.5 + t * 0.9));
+        e.obj.scale.setScalar(e.r * (1.45 + t * 1.2));
         (e.obj as THREE.Sprite).material.opacity = 0.95 * (1 - t) * (1 - t);
       } else if (e.kind === 'ring') {
-        e.obj.scale.setScalar(e.r * (0.4 + t * 2.4));
+        e.obj.scale.setScalar(e.r * (0.9 + t * 2.4));
         (e.obj as THREE.Sprite).material.opacity = 0.8 * (1 - t);
       } else if (e.kind === 'glow') {
+        e.obj.position.y = Y(state.terrain.y(e.obj.position.x)) + 1;
         (e.obj as THREE.Sprite).material.opacity = 0.5 * (1 - t);
       } else if (e.kind === 'text') {
         e.obj.position.y += dt * 42;

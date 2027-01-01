@@ -72,6 +72,27 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
   broken into separate long clouds with gaps; name-plate padding; added a regression
   assertion (`debugRidgeCrests`) checked for all five arenas in portrait + landscape.
 
+## Reviews 7–9
+- **R7:** ridge foot extended far below valleys (no sky hole), wide irregular facets
+  fading to the foot, ridges lower in the aim view so the barrel/aim dots stand on
+  sky, flight camera fits shooter+shell+target in the middle 70% and hides the
+  distance label in flight, ridge-foot regression test.
+- **R8 (code):** localized + escaped update notes/author/version; the update dialog
+  is deferred so it never replaces an open window or interrupts a shot, and returns
+  to the pause window after Later/install (no freeze); 10-minute periodic check;
+  the turn goal counts the player's OWN turns (on-screen "נשארו X תורות", stars,
+  save/resume); fixed the `ScorchNative` comment; trailing newlines. Tests added for
+  escaping, language selection, presentation gating and the player-turn goal.
+- **R9:** responsive controls — one bottom row in phone landscape (drive·drive·
+  weapon·angle·power·flip·fine·fire), one top-bar line, hint hidden; the camera
+  frames the tank in the free area computed from the REAL bar heights at every size
+  (browser overlap check at 844×390, 740×360, 932×430 and portrait); soft radial
+  explosion (bright core fades in ~0.3 s, soft ring, no polygon disc); thinner
+  arena-tinted ridge crest; glowing volcano cracks instead of triangle lines; canyon
+  spawns pushed ≥60 off bridges and the bridge now has planks/posts/ropes; tablet HUD
+  scaled 1.25×; 30 s recording with slope driving, drag-aim, firing, impact and the
+  enemy turn. Stale proof files removed.
+
 ## Still weak / not verified (honest)
 - Frame time was measured under headless **software WebGL (SwiftShader)**, not a real
   device GPU; 60 fps on a mid-range Android is engineered for (low-poly ~2k tris/tank,

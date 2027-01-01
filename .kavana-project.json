@@ -1,0 +1,11 @@
+{
+  "kind": "game",
+  "name": "Scorch",
+  "slug": "scorch",
+  "category": "Games",
+  "repo": "maximoseo/scorch",
+  "webUrl": "https://scorch.maximo-seo.ai",
+  "packageId": "com.maximoseo.scorch",
+  "platform": "web",
+  "version": "1.0.0"
+}

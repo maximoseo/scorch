@@ -1,0 +1,17 @@
+{
+  "name": "Scorch — Tanks at Dusk",
+  "short_name": "Scorch",
+  "description": "Turn-based tank artillery with wind, destructible terrain and an absurd arsenal.",
+  "start_url": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070b1d",
+  "theme_color": "#0b0f24",
+  "lang": "he",
+  "dir": "auto",
+  "icons": [
+    { "src": "./icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "./icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "./icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

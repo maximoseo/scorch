@@ -1,0 +1,11 @@
+{
+  "id": "scorch",
+  "name": "Scorch",
+  "version": "1.0.0",
+  "versionCode": 1,
+  "channel": "release",
+  "webUrl": "https://scorch.maximo-seo.ai/",
+  "notes": [
+    "Scorch 1.0.0 — turn-based tank artillery at dusk: destructible terrain, wind, 11 weapons, AI duels & rumble, 4-stage campaign with scrap and an ammo depot, hotseat 2P, Hebrew/English."
+  ]
+}

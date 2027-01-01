@@ -749,7 +749,8 @@ function syncBattleUi(force = false): void {
     <span class="weapon-meta"><strong>${wname}</strong><small>${t('battle.weapon')}</small></span>
     <span class="weapon-ammo"><bdi dir="ltr">${ammoTxt}</bdi></span>`;
 
-  refs.fire.querySelector('span')!.textContent = aim && human ? t('battle.fire') : t('battle.aiming');
+  refs.fire.querySelector('span')!.textContent = st.phase === 'flying' ? t('battle.inFlight')
+    : aim && !human ? t('battle.aiming') : t('battle.fire');
   refs.sliders.hidden = !slidersOpen;
   const hint = app.querySelector('.drag-hint') as HTMLElement | null;
   if (hint) hint.style.display = st.turn <= 2 && st.phase === 'aim' && tutorialStep < 0 ? '' : 'none';

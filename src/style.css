@@ -732,6 +732,12 @@ bdi {
   box-shadow: 0 6px 0 #3a2a2a;
   transform: none;
 }
+.fire-btn:disabled:lang(en) {
+  padding-inline: 1px;
+  letter-spacing: normal;
+  font-size: clamp(12px, 3.55vw, 14px);
+  font-weight: 800;
+}
 
 .fuel-wrap {
   position: absolute;

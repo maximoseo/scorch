@@ -55,6 +55,7 @@ export const STRINGS: Dict = {
   'battle.turn.enemy': { he: 'היריב מכוון…', en: 'Enemy is aiming…' },
   'battle.fire': { he: 'שיגור', en: 'FIRE' },
   'battle.aiming': { he: 'מכוון…', en: 'Aiming…' },
+  'battle.inFlight': { he: 'באוויר…', en: 'In flight…' },
   'battle.flying': { he: 'הפגז באוויר', en: 'Shell in flight' },
   'battle.angle': { he: 'זווית', en: 'Angle' },
   'battle.power': { he: 'עוצמה', en: 'Power' },

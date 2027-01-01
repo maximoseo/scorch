@@ -10,6 +10,7 @@ it.each([
   const s = createBattle({ mode: 'hotseat', seed: 1, playerClass: 'standard' });
   const shooter = currentTank(s);
   const target = s.tanks[1]!;
+  const originalY = target.y;
   Object.assign(target, { hp, armor, shield });
   s.barrels = [];
   // A direct hit deals 26 before the shield, armour and remaining HP cap.
@@ -23,5 +24,7 @@ it.each([
     { tankId: target.id, amount, hpLost, armorLost, killed },
   ]);
   expect(target).toMatchObject({ hp: hp - hpLost, armor: armor - armorLost, alive: !killed });
+  expect(target.y).toBeGreaterThan(originalY);
+  expect(target.y).toBe(s.terrain.y(target.x));
   expect(shooter).toMatchObject({ damage: amount, bestShot: amount, hits: 1, kills: Number(killed) });
 });

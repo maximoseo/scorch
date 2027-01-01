@@ -443,7 +443,7 @@ class TankView {
         if (m && m.color) m.color.multiplyScalar(0.28);
       }
     });
-    this.rig.rotation.z = 0.12;
+    this.rig.position.set(0, 0, 0);
     this.marker.visible = false;
     this.bar.visible = false;
   }
@@ -487,9 +487,10 @@ class TankView {
 
   update(dt: number, time: number, active: boolean, alpha: number, name: string): void {
     const t = this.tank;
-    const lerp = t.driveVel || t.fallVy !== null ? alpha : 1;
+    const lerp = t.alive && (t.driveVel || t.fallVy !== null) ? alpha : 1;
     this.group.position.set(t.prevX + (t.x - t.prevX) * lerp, Y(t.prevY + (t.y - t.prevY) * lerp), 0);
     this.group.rotation.y = t.facing === 1 ? 0 : Math.PI;
+    this.rig.rotation.z = -t.tilt * t.facing;
 
     if (!t.alive) {
       if (!this.dead) {
@@ -510,7 +511,6 @@ class TankView {
     this.susp += this.suspV * dt;
     const idle = Math.sin(time * 22 + t.id * 3) * 0.35;
     this.rig.position.set(-this.recoil * 0.48, this.susp + idle, 0);
-    this.rig.rotation.z = -t.tilt * t.facing;
 
     // turret/barrel ease into place
     const want = t.angle;

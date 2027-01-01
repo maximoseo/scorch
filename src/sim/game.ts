@@ -837,14 +837,13 @@ function explode(
   for (const b of state.barrels) if (b.alive) b.y = state.terrain.y(b.x);
   for (const c of state.crates) if (c.landed) c.y = state.terrain.y(c.x) - 8;
   if (state.tower) state.tower.y = state.terrain.y(state.tower.x);
-  // Settle tanks onto the reshaped ground.
+  // Wrecks also rest on the reshaped ground, including after later blasts.
   for (const t of state.tanks) {
-    if (!t.alive) continue;
     const ny = state.terrain.y(t.x);
     const fall = ny - t.y;
     t.y = ny;
     t.tilt = clamp(Math.atan((state.terrain.y(t.x + 20) - state.terrain.y(t.x - 20)) / 40), -0.6, 0.6);
-    if (fall > 4) {
+    if (t.alive && fall > 4) {
       if (fall > 140) {
         emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
         applyDamage(state, t, 999, ownerId, x, y, true);

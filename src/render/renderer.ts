@@ -410,25 +410,25 @@ class TankView {
     const ctx = this.barCtx;
     ctx.clearRect(0, 0, 256, 80);
     // dark plate so names/health read on bright skies (snow)
-    ctx.fillStyle = 'rgba(8,6,14,0.6)';
+    ctx.fillStyle = 'rgba(8,6,14,0.62)';
     ctx.beginPath();
-    ctx.roundRect(24, 6, 208, 70, 14);
+    ctx.roundRect(22, 3, 212, 74, 14);
     ctx.fill();
-    ctx.font = '700 30px Rubik, system-ui, sans-serif';
+    ctx.font = '700 28px Rubik, system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 6;
     ctx.strokeStyle = 'rgba(8,6,14,0.85)';
-    ctx.strokeText(name, 128, 30);
+    ctx.strokeText(name, 128, 38);
     ctx.fillStyle = t.human ? '#fff0d2' : '#ffc4ba';
-    ctx.fillText(name, 128, 30);
+    ctx.fillText(name, 128, 38);
     const pct = Math.max(0, t.hp / t.maxHp);
     ctx.fillStyle = 'rgba(8,8,14,0.8)';
-    ctx.fillRect(48, 44, 160, 16);
+    ctx.fillRect(48, 50, 160, 15);
     ctx.fillStyle = pct > 0.55 ? '#5ee6a8' : pct > 0.28 ? '#ffd166' : '#ff6b6b';
-    ctx.fillRect(50, 46, Math.max(3, 156 * pct), 12);
+    ctx.fillRect(50, 52, Math.max(3, 156 * pct), 11);
     if (t.maxArmor > 0) {
       ctx.fillStyle = '#9aa4b2';
-      ctx.fillRect(50, 62, 156 * Math.max(0, t.armor / t.maxArmor), 5);
+      ctx.fillRect(50, 68, 156 * Math.max(0, t.armor / t.maxArmor), 4);
     }
     this.barTex.needsUpdate = true;
   }
@@ -617,6 +617,7 @@ export class Renderer {
   private lavaMeshes: THREE.Mesh[] = [];
   private props = new THREE.Group();
   private ridges = new THREE.Group();
+  private ridgeMeshes: Array<{ mesh: THREE.Mesh; z: number; par: number }> = [];
   private skyLife = new THREE.Group();
   private planeX = 0;
   private sky: THREE.Mesh | null = null;
@@ -815,12 +816,19 @@ export class Renderer {
           float c1 = 0.30 + cn*0.035;
           float c2 = 0.46 + cn*0.045;
           float c3 = 0.60 + cn*0.035;
-          float band = max(smoothstep(0.022,0.0,abs(t-c1)), max(smoothstep(0.028,0.0,abs(t-c2)), smoothstep(0.02,0.0,abs(t-c3))));
+          // low-frequency gaps along x break the bands into separate long clouds
+          float g1 = smoothstep(0.34,0.6, noise(vec2(vUv.x*aspect*1.2+1.0, 0.5)));
+          float g2 = smoothstep(0.40,0.66, noise(vec2(vUv.x*aspect*0.9+5.0, 1.5)));
+          float g3 = smoothstep(0.34,0.6, noise(vec2(vUv.x*aspect*1.4+9.0, 2.5)));
+          float b1 = smoothstep(0.024,0.0,abs(t-c1))*g1;
+          float b2 = smoothstep(0.030,0.0,abs(t-c2))*g2;
+          float b3 = smoothstep(0.022,0.0,abs(t-c3))*g3;
+          float band = max(b1, max(b2, b3));
           vec3 cloudCol = mix(col, sun, 0.5) + (night>0.5 ? -0.04 : 0.12);
-          col = mix(col, cloudCol, band*0.75);
-          float edge = smoothstep(0.0,0.012,t-c1)*smoothstep(0.05,0.012,t-c1)
-                     + smoothstep(0.0,0.014,t-c2)*smoothstep(0.06,0.014,t-c2)
-                     + smoothstep(0.0,0.012,t-c3)*smoothstep(0.05,0.012,t-c3);
+          col = mix(col, cloudCol, band*0.8);
+          float edge = (smoothstep(0.0,0.012,t-c1)*smoothstep(0.05,0.012,t-c1))*g1
+                     + (smoothstep(0.0,0.014,t-c2)*smoothstep(0.06,0.014,t-c2))*g2
+                     + (smoothstep(0.0,0.012,t-c3)*smoothstep(0.05,0.012,t-c3))*g3;
           col += sun * edge * (night>0.5 ? 0.05 : 0.14);
           if (night>0.5) {
             vec2 g = floor(vUv*vec2(220.0,120.0));
@@ -836,15 +844,14 @@ export class Renderer {
     this.sky.renderOrder = -10;
     this.scene.add(this.sky);
 
-    // parallax ridges
+    // parallax ridges (local coords; crest at local y=0, positioned per-frame)
     this.ridges.clear();
+    this.ridgeMeshes = [];
     const rnd = (n: number) => {
       const x = Math.sin(n * 127.1 + this.seed * 311.7) * 43758.5453;
       return x - Math.floor(x);
     };
-    // each ridge is a strip with several rows so the lit crest → dark hazed foot
-    // gradient is visible in the on-screen part; alternating facets read as rock
-    const ridge = (z: number, base: number, amp: number, color: string, phase: number) => {
+    const ridge = (z: number, amp: number, color: string, phase: number, par: number) => {
       const N = 56;
       const offsets = [0, 15, 50, 120, 320];
       const rows = offsets.length;
@@ -852,7 +859,7 @@ export class Renderer {
       const xs: number[] = [];
       for (let i = 0; i <= N; i++) {
         xs.push(-600 + (i / N) * (WORLD.w + 1200));
-        crest.push(base + Math.sin(i * 0.42 + phase) * amp * 0.6 + Math.sin(i * 0.17 + phase * 2) * amp * 0.5 + rnd(i + phase * 10) * amp * 0.25);
+        crest.push(Math.sin(i * 0.42 + phase) * amp * 0.6 + Math.sin(i * 0.17 + phase * 2) * amp * 0.5 + rnd(i + phase * 10) * amp * 0.25);
       }
       const pos = new Float32Array((N + 1) * rows * 3);
       const col = new Float32Array((N + 1) * rows * 3);
@@ -866,7 +873,7 @@ export class Renderer {
         for (let r = 0; r < rows; r++) {
           const v = (i * rows + r) * 3;
           pos[v] = xs[i]!;
-          pos[v + 1] = crest[i]! - offsets[r]!;
+          pos[v + 1] = crest[i]! - offsets[r]!; // local: crest 0, foot negative
           pos[v + 2] = 0;
           const depth = offsets[r]!;
           const c = r === 0 ? litC.clone() : r === 1 ? baseC.clone() : baseC.clone().lerp(fogC, Math.min(1, (depth - 15) / 220)).lerp(black, 0.08 * r);
@@ -879,22 +886,23 @@ export class Renderer {
       for (let i = 0; i < N; i++) {
         for (let r = 0; r < rows - 1; r++) {
           const a0 = i * rows + r, b0 = (i + 1) * rows + r, c0 = (i + 1) * rows + r + 1, d0 = i * rows + r + 1;
-          idx.push(a0, b0, c0, a0, c0, d0);
+          idx.push(a0, c0, b0, a0, d0, c0); // counter-clockwise from +z
         }
       }
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
       geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
       geo.setIndex(idx);
-      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: true }));
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: true, side: THREE.DoubleSide }));
       m.position.z = z;
+      m.frustumCulled = false;
       this.ridges.add(m);
+      this.ridgeMeshes.push({ mesh: m, z, par });
     };
     const midColor = '#' + hex(a.ridgeFar).lerp(hex(a.ridgeNear), 0.5).getHexString();
-    // crests sit ~10-20% of screen height above the ground line in both views
-    ridge(-560, 430, 165, a.ridgeFar, 1);
-    ridge(-430, 465, 130, midColor, 2.5);
-    ridge(-300, 495, 100, a.ridgeNear, 4);
+    ridge(-560, 165, a.ridgeFar, 1, 0.12);
+    ridge(-430, 130, midColor, 2.5, 0.07);
+    ridge(-300, 100, a.ridgeNear, 4, 0.03);
 
     // sky life: a distant plane with a contrail and a small bird flock
     this.skyLife.clear();
@@ -1528,6 +1536,14 @@ export class Renderer {
     return { x: (v.x * 0.5 + 0.5) * this.cssW, y: (-v.y * 0.5 + 0.5) * this.cssH };
   }
 
+  /** Screen-y fraction (0 top..1 bottom) of each ridge crest centre; for tests. */
+  debugRidgeCrests(): number[] {
+    return this.ridgeMeshes.map((r) => {
+      const v = new THREE.Vector3(this.fx, r.mesh.position.y, r.z).project(this.camera);
+      return 0.5 - v.y * 0.5;
+    });
+  }
+
   screenToWorld(px: number, py: number): { x: number; y: number } {
     const ndc = new THREE.Vector2((px / this.cssW) * 2 - 1, -(py / this.cssH) * 2 + 1);
     const ray = new THREE.Raycaster();
@@ -1617,6 +1633,14 @@ export class Renderer {
     // fit the shadow camera to the visible area so it stays crisp
     this.key.position.set(this.fx + 240, 340, 460);
     this.key.target.position.set(this.fx, Y(this.fy), 0);
+    // place ridge crests ~15% of screen height above the ground line in every
+    // view (perspective-correct per layer), feet always reaching below it
+    const visH = this.cssH / this.scale;
+    const rdist = visH / (2 * TAN_HALF);
+    for (const r of this.ridgeMeshes) {
+      r.mesh.position.y = -this.fy + 0.09 * visH * ((rdist - r.z) / rdist);
+      r.mesh.position.x = this.fx * r.par;
+    }
     this.flashMesh.position.set(this.fx, Y(this.fy), dist - 10);
   }
 

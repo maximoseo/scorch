@@ -491,6 +491,7 @@ function renderBattle(): void {
   const canvas = document.getElementById('battle-canvas') as HTMLCanvasElement;
   renderer = new Renderer(canvas);
   renderer.reset(state.seed, state.arena, state.tanks.map((t) => t.x));
+  (window as unknown as { __scorchRenderer?: Renderer }).__scorchRenderer = renderer;
   resizeObs = new ResizeObserver(() => renderer?.resize());
   resizeObs.observe(canvas);
 

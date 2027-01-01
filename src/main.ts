@@ -463,27 +463,27 @@ function renderBattle(): void {
         <div class="tanks-strip"></div>
         <div class="drag-hint">${t('battle.dragHint')}</div>
       </div>
-      <div class="aim-readout">
-        <div class="aim-group"><span>${t('battle.angle')}</span><button class="fine-btn" data-action="angle-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="angle"></b></bdi><button class="fine-btn" data-action="angle-plus" aria-label="+1">+</button></div>
-        <div class="aim-group"><span>${t('battle.power')}</span><button class="fine-btn" data-action="power-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="power"></b></bdi><button class="fine-btn" data-action="power-plus" aria-label="+1">+</button></div>
-        <button class="fine-btn wide" data-action="facing" aria-label="${t('battle.flip')}">${ICON_FLIP}<span>${t('battle.flip')}</span></button>
-        <button class="fine-btn wide" data-action="toggle-sliders" aria-label="${t('battle.fine')}">${ICON_SLIDERS}<span>${t('battle.fine')}</span></button>
+      <div class="controls">
+        <div class="ctl-aim">
+          <div class="aim-group ctl-angle"><span class="lbl">${t('battle.angle')}</span><button class="fine-btn" data-action="angle-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="angle"></b></bdi><button class="fine-btn" data-action="angle-plus" aria-label="+1">+</button></div>
+          <div class="aim-group ctl-power"><span class="lbl">${t('battle.power')}</span><button class="fine-btn" data-action="power-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="power"></b></bdi><button class="fine-btn" data-action="power-plus" aria-label="+1">+</button></div>
+          <button class="fine-btn wide ctl-flip" data-action="facing" aria-label="${t('battle.flip')}">${ICON_FLIP}<span>${t('battle.flip')}</span></button>
+          <button class="fine-btn wide ctl-fine" data-action="toggle-sliders" aria-label="${t('battle.fine')}">${ICON_SLIDERS}<span>${t('battle.fine')}</span></button>
+        </div>
+        <div class="drive-wrap ctl-dl">
+          <button class="drive-btn" data-drive="-1" aria-label="${t('battle.drive')}">${ICON_LEFT}</button>
+          <div class="fuel-mini" title="${t('battle.fuel')}"><i></i></div>
+        </div>
+        <button class="weapon-btn ctl-weapon" data-action="weapon-open"></button>
+        <div class="drive-wrap ctl-dr">
+          <button class="drive-btn" data-drive="1" aria-label="${t('battle.drive')}">${ICON_RIGHT}</button>
+          <div class="fuel-mini" title="${t('battle.fuel')}"><i></i></div>
+        </div>
+        <button class="fire-btn ctl-fire" data-action="fire"><span></span></button>
       </div>
       <div class="sliders" hidden>
         <input type="range" data-input="angle" min="0" max="89" step="1" aria-label="${t('battle.angle')}" />
         <input type="range" data-input="power" min="10" max="100" step="1" aria-label="${t('battle.power')}" />
-      </div>
-      <div class="dock">
-        <div class="drive-wrap">
-          <button class="drive-btn" data-drive="-1" aria-label="${t('battle.drive')}">${ICON_LEFT}</button>
-          <div class="fuel-mini" title="${t('battle.fuel')}"><i></i></div>
-        </div>
-        <button class="weapon-btn" data-action="weapon-open"></button>
-        <div class="drive-wrap">
-          <button class="drive-btn" data-drive="1" aria-label="${t('battle.drive')}">${ICON_RIGHT}</button>
-          <div class="fuel-mini" title="${t('battle.fuel')}"><i></i></div>
-        </div>
-        <button class="fire-btn" data-action="fire"><span></span></button>
       </div>
       <div class="finger-label" hidden></div>
       <div class="foe-indicator" hidden></div>
@@ -493,8 +493,18 @@ function renderBattle(): void {
   renderer = new Renderer(canvas);
   renderer.reset(state.seed, state.arena, state.tanks.map((t) => t.x));
   (window as unknown as { __scorchRenderer?: Renderer }).__scorchRenderer = renderer;
-  resizeObs = new ResizeObserver(() => renderer?.resize());
+  const measureHud = () => {
+    if (!renderer) return;
+    const top = app.querySelector('.top-stack') as HTMLElement | null;
+    const ctl = app.querySelector('.controls') as HTMLElement | null;
+    const topH = top ? top.getBoundingClientRect().bottom : 0;
+    const ctlH = ctl ? window.innerHeight - ctl.getBoundingClientRect().top : 0;
+    renderer.setHudInsets(topH, ctlH);
+    renderer.resize();
+  };
+  resizeObs = new ResizeObserver(() => measureHud());
   resizeObs.observe(canvas);
+  measureHud();
 
   refs = {
     angleVal: app.querySelector('[data-val="angle"]') as HTMLElement,

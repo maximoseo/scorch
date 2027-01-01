@@ -210,6 +210,31 @@ const frame = { desk: await measureFrame(VIEWPORTS[4], 'en'), phone: await measu
   await context.close();
 }
 
+// ---- 6b) HUD-overlap check: the active tank + plate must sit in the free area
+for (const vp of [
+  { name: 'land844', width: 844, height: 390, mobile: true },
+  { name: 'land740', width: 740, height: 360, mobile: true },
+  { name: 'land932', width: 932, height: 430, mobile: true },
+  { name: 'phone', width: 390, height: 844, mobile: true },
+]) {
+  const { context, page, tag } = await open(vp, 'he');
+  await startQuick(page);
+  await page.waitForTimeout(1400); // let the establishing shot settle to aim
+  const r = await page.evaluate(() => {
+    const box = window.__scorchRenderer?.debugTankBox?.();
+    const top = document.querySelector('.top-stack')?.getBoundingClientRect();
+    const ctl = document.querySelector('.controls')?.getBoundingClientRect();
+    return { box, topBottom: top?.bottom ?? 0, ctlTop: ctl?.top ?? window.innerHeight };
+  });
+  if (!r.box) errors.push(`${tag}: no tank box`);
+  else {
+    if (r.box.top < r.topBottom - 2) errors.push(`${tag}: tank/plate overlaps top bar (tankTop=${r.box.top.toFixed(0)} < barBottom=${r.topBottom.toFixed(0)})`);
+    if (r.box.bottom > r.ctlTop + 2) errors.push(`${tag}: tank overlaps controls (tankBottom=${r.box.bottom.toFixed(0)} > ctlTop=${r.ctlTop.toFixed(0)})`);
+  }
+  await page.screenshot({ path: `${AFTER}/fit-${vp.name}.png` });
+  await context.close();
+}
+
 // ---- 7) motion recording (phone he): drive, aim, fire, impacts, kill, win
 let videoPath = null;
 {
@@ -222,19 +247,43 @@ let videoPath = null;
   await page.evaluate(() => document.querySelector('[data-drive="1"]').dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
   let shot = 0;
   const weapons = ['missile', 'heavy', 'napalm', 'funky', 'nuke', 'mirv'];
+  const dragAim = async () => {
+    const box = await page.locator('#battle-canvas').boundingBox();
+    if (!box) return;
+    const cx = box.x + box.width * 0.3, cy = box.y + box.height * 0.6;
+    await page.mouse.move(cx, cy);
+    await page.mouse.down();
+    await page.mouse.move(cx + 90, cy - 70, { steps: 8 });
+    await page.waitForTimeout(200);
+    await page.mouse.up();
+  };
+  // run a full 30 s: drive on a slope, drag-aim, fire, impact, enemy turn; restart on result
   while (Date.now() - start < 30000) {
-    const over = await page.locator('.result-title').count();
-    if (over) { await page.waitForTimeout(1500); break; }
+    if (await page.locator('.result-title').count()) {
+      await page.screenshot({ path: `${AFTER}/win-screen.png` }).catch(() => {});
+      await page.click('[data-action="result-rematch"]').catch(() => {});
+      await page.waitForTimeout(1800);
+      continue;
+    }
     const btn = page.locator('[data-action="fire"]');
     if (await btn.isEnabled().catch(() => false)) {
+      if (shot % 3 === 0) {
+        // drive a little on the ground
+        await page.evaluate(() => document.querySelector('[data-drive="1"]')?.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })));
+        await page.waitForTimeout(500);
+        await page.evaluate(() => document.querySelector('[data-drive="1"]')?.dispatchEvent(new PointerEvent('pointerup', { bubbles: true })));
+        await dragAim();
+      }
       if (shot % 2 === 0) {
         await page.click('[data-action="weapon-open"]').catch(() => {});
         await page.click(`[data-action="weapon-pick"][data-weapon="${weapons[shot % weapons.length]}"]`).catch(() => {});
       }
       await btn.click().catch(() => {});
       shot++;
+      await page.waitForTimeout(700);
+      await page.screenshot({ path: `${TMP}/rec-flight-${shot}.png` }).catch(() => {});
     }
-    await page.waitForTimeout(1300);
+    await page.waitForTimeout(1100); // includes the enemy's turn and shot
   }
   await page.screenshot({ path: `${AFTER}/result-or-late.png` });
   const video = page.video();

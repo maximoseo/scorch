@@ -242,6 +242,26 @@ function glowTexture(): THREE.Texture {
   return sharedGlow;
 }
 
+let sharedRing: THREE.Texture | null = null;
+function ringTexture(): THREE.Texture {
+  if (sharedRing) return sharedRing;
+  const c = document.createElement('canvas');
+  c.width = 128;
+  c.height = 128;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,255,255,0)');
+  g.addColorStop(0.7, 'rgba(255,255,255,0)');
+  g.addColorStop(0.82, 'rgba(255,255,255,0.9)');
+  g.addColorStop(0.92, 'rgba(255,255,255,0.25)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  sharedRing = new THREE.CanvasTexture(c);
+  sharedRing.colorSpace = THREE.SRGBColorSpace;
+  return sharedRing;
+}
+
 function treadTexture(): THREE.Texture {
   const c = document.createElement('canvas');
   c.width = 64;
@@ -613,7 +633,7 @@ export class Renderer {
   private terrainTop: THREE.Mesh | null = null;
   private rim: THREE.Line | null = null;
   private origH: Float32Array = new Float32Array(0);
-  private bridgeMeshes: THREE.Mesh[] = [];
+  private bridgeMeshes: THREE.Group[] = [];
   private lavaMeshes: THREE.Mesh[] = [];
   private props = new THREE.Group();
   private ridges = new THREE.Group();
@@ -649,6 +669,9 @@ export class Renderer {
   private lastTurn = 0;
   private establishLeft = 0;
   private spawnXs: number[] = [];
+  private hudTop = 0;
+  private hudBottom = 0;
+  private lastCur: { x: number; y: number; size: number } | null = null;
   private detail = new THREE.Group();
   private stones: THREE.InstancedMesh | null = null;
   private stoneData: Array<{ x: number; depth: number; s: number; rot: number }> = [];
@@ -854,7 +877,7 @@ export class Renderer {
     const ridge = (z: number, amp: number, color: string, phase: number, par: number) => {
       const N = 56;
       // foot reaches far below any valley so no sky shows under the ridge
-      const offsets = [0, 15, 50, 120, 2000];
+      const offsets = [0, 6, 40, 120, 2000];
       const rows = offsets.length;
       const crest: number[] = [];
       const xs: number[] = [];
@@ -866,7 +889,8 @@ export class Renderer {
       const col = new Float32Array((N + 1) * rows * 3);
       const idx: number[] = [];
       const baseC = hex(color);
-      const litC = baseC.clone().lerp(new THREE.Color('#ffffff'), 0.32);
+      // thin rim tinted from the arena (not a thick white outline), fades to face
+      const litC = baseC.clone().lerp(hex(a.rim), 0.5);
       const fogC = hex(a.fog);
       const black = new THREE.Color('#000000');
       for (let i = 0; i <= N; i++) {
@@ -1175,19 +1199,15 @@ export class Renderer {
     }
     // per-arena features in the cut face
     if (this.arena === 'volcano') {
-      const pts: number[] = [];
-      for (let i = 0; i < 5; i++) {
-        const x = rnd(i + 800) * WORLD.w;
-        const d = 40 + rnd(i + 850) * 160;
-        pts.push(x, -d, 1.6, x + 24, -d - 30, 1.6, x + 24, -d - 30, 1.6, x + 40, -d - 10, 1.6);
+      // glowing cracks with width and glow, embedded in the soil (no thin lines)
+      for (let i = 0; i < 6; i++) {
+        const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#ff6a2a', transparent: true, opacity: 0.65, blending: THREE.AdditiveBlending, depthWrite: false }));
+        sp.name = 'crack';
+        sp.userData.x = rnd(i + 800) * WORLD.w;
+        sp.userData.depth = 40 + rnd(i + 850) * 160;
+        sp.scale.set(30 + rnd(i + 870) * 22, 8 + rnd(i + 880) * 6, 1);
+        this.detail.add(sp);
       }
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pts), 3));
-      const cracks = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: '#ff6a2a', transparent: true, opacity: 0.85, fog: false }));
-      cracks.name = 'cracks';
-      cracks.userData.base = new Float32Array(pts);
-      cracks.frustumCulled = false;
-      this.detail.add(cracks);
     } else if (this.arena === 'snow') {
       const iceMat = new THREE.MeshStandardMaterial({ color: '#cfe6f4', roughness: 0.4, fog: false });
       for (let i = 0; i < 6; i++) {
@@ -1240,7 +1260,7 @@ export class Renderer {
           pos.setXYZ(i, x, Y(t.y(x) + localDepth), base[i * 3 + 2]!);
         }
         pos.needsUpdate = true;
-      } else if (child.name === 'ice' || child.name === 'pipe') {
+      } else if (child.name === 'ice' || child.name === 'pipe' || child.name === 'crack') {
         const x = child.userData.x as number;
         const depth = child.userData.depth as number;
         child.position.set(x, Y(t.y(x) + depth), 1);
@@ -1312,10 +1332,30 @@ export class Renderer {
   private syncBridgesLava(state: GameState): void {
     const t = state.terrain;
     while (this.bridgeMeshes.length < t.bridges.length) {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(1, 6, 26), new THREE.MeshStandardMaterial({ color: '#6a4a30', roughness: 0.8 }));
-      m.castShadow = true;
-      this.scene.add(m);
-      this.bridgeMeshes.push(m);
+      const g = new THREE.Group();
+      const wood = new THREE.MeshStandardMaterial({ color: '#7a5636', roughness: 0.85, fog: false });
+      const dark = new THREE.MeshStandardMaterial({ color: '#4a3420', roughness: 0.9, fog: false });
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(1, 5, 24), wood);
+      deck.castShadow = true;
+      g.add(deck);
+      for (let k = 1; k < 8; k++) {
+        const plank = new THREE.Mesh(new THREE.BoxGeometry(0.012, 5.3, 24), dark);
+        plank.position.x = -0.5 + k / 8;
+        g.add(plank);
+      }
+      for (const sx of [-0.5, 0.5]) {
+        for (const sz of [12, -12]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.05, 18, 2.5), wood);
+          post.position.set(sx, 9, sz);
+          post.castShadow = true;
+          g.add(post);
+        }
+        const rope = new THREE.Mesh(new THREE.BoxGeometry(1, 0.6, 0.6), dark);
+        rope.position.set(0, 16, sx > 0 ? 12 : -12);
+        g.add(rope);
+      }
+      this.scene.add(g);
+      this.bridgeMeshes.push(g);
     }
     t.bridges.forEach((b, i) => {
       const m = this.bridgeMeshes[i]!;
@@ -1479,20 +1519,22 @@ export class Renderer {
 
     // flash
     this.glow.emit({ x, y: sy, z: 6, vx: 0, vy: 0, vz: 0, life: 0, max: big ? 0.3 : 0.18, size: r * 1.4, r: 1, g: 0.95, b: 0.8, grav: 0, drag: 0, grow: 1.5 });
-    // fireball
-    const fb = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+    // soft fireball: bright core that fades quickly (radial texture, no polygon)
+    const fb = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: c, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending, depthWrite: false }));
     fb.position.set(x, Y(sy), 4);
+    fb.scale.setScalar(r * 1.5);
     this.scene.add(fb);
-    this.effects.push({ obj: fb, life: 0, max: 0.5, kind: 'fireball', r });
-    // shock ring
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.8, 1, 32), new THREE.MeshBasicMaterial({ color: '#ffcf8a', transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }));
+    this.effects.push({ obj: fb, life: 0, max: 0.3, kind: 'fireball', r });
+    // one thin fast shock ring with a soft edge
+    const ring = new THREE.Sprite(new THREE.SpriteMaterial({ map: ringTexture(), color: '#ffcf8a', transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }));
     ring.position.set(x, Y(sy), 5);
+    ring.scale.setScalar(r * 0.8);
     this.scene.add(ring);
-    this.effects.push({ obj: ring, life: 0, max: 0.45, kind: 'ring', r });
-    // crater heat glow
-    const glowDecal = new THREE.Mesh(new THREE.CircleGeometry(r * 0.7, 20), new THREE.MeshBasicMaterial({ color: '#ff6a2a', transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
-    glowDecal.position.set(x, Y(state.terrain.y(x)) + 1, 1);
-    glowDecal.rotation.x = -Math.PI / 2;
+    this.effects.push({ obj: ring, life: 0, max: 0.35, kind: 'ring', r });
+    // soft crater heat glow that cools over a few seconds
+    const glowDecal = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color: '#ff6a2a', transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
+    glowDecal.position.set(x, Y(state.terrain.y(x)) + 2, 1);
+    glowDecal.scale.set(r * 1.6, r * 0.9, 1);
     this.scene.add(glowDecal);
     this.effects.push({ obj: glowDecal, life: 0, max: 3.5, kind: 'glow', r });
 
@@ -1539,12 +1581,38 @@ export class Renderer {
     return { x: (v.x * 0.5 + 0.5) * this.cssW, y: (-v.y * 0.5 + 0.5) * this.cssH };
   }
 
+  /** Real pixel heights of the top bar and bottom controls, so the camera can
+   *  frame the tank in the free area between them at every screen size. */
+  setHudInsets(top: number, bottom: number): void {
+    this.hudTop = top;
+    this.hudBottom = bottom;
+  }
+
   /** Screen-y fraction (0 top..1 bottom) of each ridge crest centre; for tests. */
   debugRidgeCrests(): number[] {
     return this.ridgeMeshes.map((r) => {
       const v = new THREE.Vector3(this.fx, r.mesh.position.y, r.z).project(this.camera);
       return 0.5 - v.y * 0.5;
     });
+  }
+
+  /** Screen-space box of the active tank + its name plate, for HUD-overlap tests. */
+  debugTankBox(): { left: number; top: number; right: number; bottom: number } | null {
+    if (!this.lastCur) return null;
+    const { x, y, size } = this.lastCur;
+    const pts: Array<[number, number]> = [
+      [x - 34 * size, y + 4], [x + 34 * size, y + 4],
+      [x - 34 * size, y - 95], [x + 34 * size, y - 95],
+    ];
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const [wx, wy] of pts) {
+      const s = this.worldToScreen(wx, wy);
+      left = Math.min(left, s.x);
+      top = Math.min(top, s.y);
+      right = Math.max(right, s.x);
+      bottom = Math.max(bottom, s.y);
+    }
+    return { left, top, right, bottom };
   }
 
   /** Screen-y fraction of each ridge foot; must sit below the ground line. */
@@ -1569,11 +1637,14 @@ export class Renderer {
     const cur = state.tanks[state.order[state.turnIndex]!]!;
     const size = TANK_CLASSES[cur.cls].size;
     const minScale = Math.max(this.cssW / 920, this.cssH / 500, 96 / (52 * size));
+    // free vertical area between the real top bar and bottom controls
+    const freeH = Math.max(140, this.cssH - this.hudTop - this.hudBottom);
+    const freeMidF = (this.hudTop + freeH * 0.58) / this.cssH;
+    const placeY = (wy: number, sc: number, f: number) => wy - (f - 0.5) * (this.cssH / sc);
     let targetScale = minScale;
     let tx = cur.x;
     let focusY = cur.y;
-    // Ground line near 56% of the screen: sky above, battlefield below, dock clear.
-    let ty = cur.y - (this.cssH / minScale) * 0.06;
+    let ty = placeY(cur.y, minScale, freeMidF);
 
     if (state.turn !== this.lastTurn) {
       this.lastTurn = state.turn;
@@ -1590,19 +1661,20 @@ export class Renderer {
       targetScale = Math.max(minScale * 0.72, Math.min(this.cssW / span, minScale * 1.4));
       tx = (cur.x + foe.x) / 2;
       focusY = (cur.y + foe.y) / 2;
-      ty = focusY - (this.cssH / targetScale) * 0.03;
+      ty = placeY(focusY, targetScale, (this.hudTop + freeH * 0.55) / this.cssH);
     } else if (state.phase === 'aim') {
-      targetScale = minScale * 1.12; // larger tank while aiming
+      // zoom so the whole tank + plate + first aim dots fit the free area
+      targetScale = Math.max(minScale * 0.85, Math.min(minScale * 1.15, (freeH * 0.62) / 95));
       if (foe) {
         const span = Math.abs(foe.x - cur.x) + 220;
         const fitScale = this.cssW / span;
         if (fitScale >= minScale) {
-          targetScale = Math.max(minScale * 1.05, fitScale);
+          targetScale = Math.max(minScale, Math.min(targetScale, fitScale));
           tx = (cur.x + foe.x) / 2;
           focusY = (cur.y + foe.y) / 2;
         }
       }
-      ty = focusY - (this.cssH / targetScale) * 0.06;
+      ty = placeY(focusY, targetScale, freeMidF);
     }
 
     const flying = state.phase === 'flying';
@@ -1681,6 +1753,8 @@ export class Renderer {
     this.syncTerrain(state);
     this.syncBridgesLava(state);
     this.updateCamera(state, dt);
+    const curT = state.tanks[state.order[state.turnIndex]!]!;
+    this.lastCur = { x: curT.x, y: curT.y, size: TANK_CLASSES[curT.cls].size };
 
     const nameFor = opts.nameFor ?? ((t: Tank) => t.callsign);
     const curId = state.order[state.turnIndex];
@@ -1841,14 +1915,13 @@ export class Renderer {
         continue;
       }
       if (e.kind === 'fireball') {
-        const s = e.r * (0.3 + t * 1.1);
-        e.obj.scale.setScalar(s);
-        ((e.obj as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - t);
+        e.obj.scale.setScalar(e.r * (0.5 + t * 0.9));
+        (e.obj as THREE.Sprite).material.opacity = 0.95 * (1 - t) * (1 - t);
       } else if (e.kind === 'ring') {
-        e.obj.scale.setScalar(e.r * (0.3 + t * 2.4));
-        ((e.obj as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - t);
+        e.obj.scale.setScalar(e.r * (0.4 + t * 2.4));
+        (e.obj as THREE.Sprite).material.opacity = 0.8 * (1 - t);
       } else if (e.kind === 'glow') {
-        ((e.obj as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.5 * (1 - t);
+        (e.obj as THREE.Sprite).material.opacity = 0.5 * (1 - t);
       } else if (e.kind === 'text') {
         e.obj.position.y += dt * 42;
         (e.obj as THREE.Sprite).material.opacity = 1 - t * t;

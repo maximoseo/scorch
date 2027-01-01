@@ -493,18 +493,38 @@ bdi {
 }
 
 /* aim readout + fine controls */
-.aim-readout {
+.controls {
   position: absolute;
-  bottom: calc(96px + var(--safe-bottom));
+  bottom: calc(8px + var(--safe-bottom));
   left: calc(10px + var(--safe-left));
   right: calc(10px + var(--safe-right));
+  display: grid;
+  gap: 6px;
+  grid-template-columns: 54px minmax(0, 1fr) 54px 92px;
+  grid-template-areas:
+    'aim aim aim aim'
+    'dl weapon dr fire';
+  align-items: stretch;
+  z-index: 4;
+  max-width: 720px;
+  margin: 0 auto;
+}
+.ctl-aim {
+  grid-area: aim;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
-  z-index: 4;
 }
+.ctl-dl { grid-area: dl; }
+.ctl-dr { grid-area: dr; }
+.ctl-weapon { grid-area: weapon; }
+.ctl-fire { grid-area: fire; }
+.ctl-angle { grid-area: angle; }
+.ctl-power { grid-area: power; }
+.ctl-flip { grid-area: flip; }
+.ctl-fine { grid-area: fine; }
 .aim-group {
   display: inline-flex;
   align-items: center;
@@ -527,8 +547,8 @@ bdi {
   font-variant-numeric: tabular-nums;
 }
 .fine-btn {
-  min-width: 40px;
-  min-height: 40px;
+  min-width: 44px;
+  min-height: 44px;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.08);
   border: 1px solid rgba(255, 255, 255, 0.14);
@@ -553,7 +573,7 @@ bdi {
 }
 .sliders {
   position: absolute;
-  bottom: calc(150px + var(--safe-bottom));
+  bottom: calc(132px + var(--safe-bottom));
   left: calc(16px + var(--safe-left));
   right: calc(16px + var(--safe-right));
   display: flex;
@@ -745,13 +765,115 @@ bdi {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-@media (orientation: landscape) and (max-height: 540px) {
-  .aim-readout {
-    top: calc(118px + var(--safe-top));
-    bottom: auto;
+/* short screens (phone landscape): one bottom control row, one top bar line */
+@media (max-height: 500px) {
+  .controls {
+    grid-template-columns: 46px 46px 170px auto auto 46px 40px 76px;
+    grid-template-areas: 'dl dr weapon angle power flip fine fire';
+    gap: 5px;
+    max-width: none;
+    bottom: calc(6px + var(--safe-bottom));
+  }
+  .ctl-aim {
+    display: contents;
+  }
+  .aim-group {
+    padding: 4px 6px;
+    gap: 3px;
+  }
+  .aim-group .lbl {
+    display: none;
+  }
+  .aim-group b {
+    font-size: 14px;
+    min-width: 30px;
+  }
+  .fine-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .ctl-flip span,
+  .ctl-fine span {
+    display: none;
+  }
+  .ctl-flip,
+  .ctl-fine {
+    padding: 0;
+  }
+  .drive-wrap {
+    width: 46px;
+  }
+  .drive-btn {
+    min-height: 44px;
+  }
+  .weapon-btn {
+    min-height: 44px;
+    padding: 4px 8px;
+  }
+  .fire-btn {
+    width: 76px;
+    min-height: 44px;
+    font-size: 16px;
+  }
+  .top-stack {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    top: calc(6px + var(--safe-top));
+  }
+  .hud {
+    flex: 0 0 auto;
+  }
+  .tanks-strip {
+    flex: 1 1 auto;
+    justify-content: flex-end;
   }
   .drag-hint {
     display: none;
+  }
+  .sliders {
+    bottom: calc(64px + var(--safe-bottom));
+  }
+  .foe-indicator {
+    top: 42%;
+  }
+}
+
+/* tablet and up: scale the HUD so it is not phone-tiny */
+@media (min-width: 700px) {
+  .hud .icon-btn {
+    width: 56px;
+    height: 56px;
+  }
+  .turn-pill {
+    font-size: 15px;
+    padding: 10px 16px;
+  }
+  .wind-chip {
+    font-size: 15px;
+    padding: 9px 14px;
+  }
+  .tank-chip {
+    min-width: 96px;
+    padding: 7px 12px;
+  }
+  .tc-top {
+    font-size: 13px;
+  }
+  .controls {
+    max-width: 860px;
+    gap: 8px;
+  }
+  .fire-btn {
+    width: 110px;
+    min-height: 64px;
+    font-size: 20px;
+  }
+  .drive-btn {
+    min-height: 60px;
+  }
+  .aim-group b {
+    font-size: 18px;
   }
 }
 .foe-indicator {

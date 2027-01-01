@@ -292,6 +292,19 @@ export function createBattle(opts: BattleOptions): GameState {
   const terrain = Terrain.generate(seed, arena);
   const total = mode === 'hotseat' ? hotseatPlayers : 1 + enemyCount + (teams || (mode === 'campaign' && boss) ? 1 : 0);
   const slots = spawnPositions(total, terrain, rng).sort((a, b) => a - b);
+  // never start a tank on a bridge over a gap: push it to solid ground nearby
+  for (let i = 0; i < slots.length; i++) {
+    let x = slots[i]!;
+    for (const b of terrain.bridges) {
+      if (x > b.x0 - 60 && x < b.x1 + 60) {
+        const left = b.x0 - 70;
+        const right = b.x1 + 70;
+        x = Math.abs(x - left) < Math.abs(x - right) ? left : right;
+        x = clamp(x, 40, WORLD.w - 40);
+      }
+    }
+    slots[i] = x;
+  }
 
   const tanks: Tank[] = [];
   const diff = DIFFICULTIES[difficulty];

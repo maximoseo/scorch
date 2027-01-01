@@ -14,6 +14,7 @@ import {
   type GameEvent,
   type GameState,
   type Mode,
+  type SavedBattle,
   type Tank,
   type WindStrength,
 } from './sim/game';
@@ -676,15 +677,19 @@ function setupPointerInput(canvas: HTMLCanvasElement): void {
 
 /* ---------------------------------------------------- battle UI sync */
 
+function battlePaused(): boolean {
+  return paused || overlayKind === 'update';
+}
+
 function canControl(): boolean {
-  if (!state || !refs || paused || resultShown) return false;
+  if (!state || !refs || battlePaused() || resultShown) return false;
   if (state.phase !== 'aim') return false;
   const t = currentTank(state);
   return t.human && t.alive;
 }
 
 function turnKey(st: GameState): string {
-  return `${st.turn}|${st.phase}|${st.order[st.turnIndex]}|${paused ? 'p' : 'r'}`;
+  return `${st.turn}|${st.phase}|${st.order[st.turnIndex]}|${battlePaused() ? 'p' : 'r'}`;
 }
 
 function syncBattleUi(force = false): void {
@@ -791,6 +796,16 @@ function renderStrip(): void {
 function showOverlay(kind: Exclude<OverlayKind, 'none'>, html: string, center = false): void {
   tutorialTimer.cancel();
   overlayKind = kind;
+  if (kind === 'update' && screen === 'battle' && state) {
+    const tank = currentTank(state);
+    if (tank.human) {
+      tank.driveDir = 0;
+      tank.driveVel = 0;
+    }
+    synth.silenceBattle();
+    saveBattle();
+    syncBattleUi(true);
+  }
   overlayRoot().innerHTML = `<div class="overlay ${kind === 'tutorial' ? 'coach' : ''} ${center ? 'center' : ''}" data-overlay="1">${html}</div>`;
 }
 
@@ -1035,6 +1050,24 @@ function saveBattle(): void {
     /* ignore */
   }
 }
+// A checkpoint already reflects shots spent and crates collected. Add only
+// the newly paid round, once, even if the player resumes more than once.
+function creditSuspendedBattle(weapon: WeaponId): void {
+  try {
+    const raw = localStorage.getItem('scorch.battle');
+    if (!raw) return;
+    const saved: SavedBattle = JSON.parse(raw);
+    if (saved.mode !== 'campaign' || saved.stage !== campaign.stage) return;
+    const ammo = saved.tanks.find(t => t.human)?.ammo;
+    if (!ammo) return;
+    ammo[weapon] = (ammo[weapon] ?? 0) + 1;
+    localStorage.setItem('scorch.battle', JSON.stringify(saved));
+  } catch {
+    // A stale checkpoint must never overwrite the paid inventory on victory or defeat.
+    clearBattleSave();
+  }
+}
+
 function clearBattleSave(): void {
   try {
     localStorage.removeItem('scorch.battle');
@@ -1230,6 +1263,7 @@ function handleAction(action: string, el: HTMLElement): void {
       campaign.scrap -= def.cost;
       campaign.ammo[w] = (campaign.ammo[w] ?? 0) + 1;
       saveCampaign();
+      creditSuspendedBattle(w);
       synth.click();
       renderShop();
       break;
@@ -1357,13 +1391,18 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'update-install': {
       const bridge = nativeBridge();
       if (!bridge || !pendingUpdate) break;
-      const res = bridge.downloadAndInstall(pendingUpdate.apkUrl, pendingUpdate.sha256, pendingUpdate.signerSha256);
+      let res: string | void;
+      try {
+        res = bridge.downloadAndInstall(pendingUpdate.apkUrl, pendingUpdate.sha256, pendingUpdate.signerSha256);
+      } catch (err) {
+        showUpdateError(String(err));
+        break;
+      }
       if (res && res !== 'ok') showUpdateError(String(res));
       else {
         pendingUpdate = null;
-        closeOverlay();
+        dismissUpdate();
         showToast(t('update.downloading'));
-        if (paused) showPause(); // never leave the battle paused with no window
       }
       break;
     }
@@ -1374,8 +1413,7 @@ function handleAction(action: string, el: HTMLElement): void {
       pendingWebVersion = null;
       updateTimer.cancel();
       webTimer.cancel();
-      closeOverlay();
-      if (paused) showPause(); // return to the pause window, don't freeze
+      dismissUpdate();
       break;
     case 'web-reload':
       location.reload();
@@ -1519,13 +1557,13 @@ function frame(ts: number): void {
     timeScale += (1 - timeScale) * Math.min(1, dt * 8);
   }
   if (state && renderer && screen === 'battle') {
-    if (!paused && !resultShown) update(state, dt * timeScale);
+    if (!battlePaused() && !resultShown) update(state, dt * timeScale);
     const evs = state.events.splice(0);
     renderer.handleEvents(evs, state);
     processEvents(evs);
     const cur = currentTank(state);
     const throttle = Math.min(1, Math.abs(cur.driveVel) / TANK_CLASSES[cur.cls].speed);
-    if (!paused && !resultShown && !document.hidden) {
+    if (!battlePaused() && !resultShown && !document.hidden) {
       synth.setEngine(throttle, Math.abs(cur.driveVel));
       synth.setWind(state.wind);
     }
@@ -1642,6 +1680,12 @@ function showToast(message: string): void {
 }
 
 /* --------------------------------------------------------------- updates */
+
+function dismissUpdate(): void {
+  closeOverlay();
+  if (paused) showPause(); // Backgrounding during an offer still requires Resume.
+  if (screen === 'battle') syncBattleUi(true);
+}
 
 function showUpdateDialog(m: VersionManifest): void {
   const notes = pickUpdateNotes(m, settings.lang)
@@ -1784,7 +1828,7 @@ winHooks.__scorchBackground = () => {
   saveBattle();
   if (screen === 'battle' && state && !paused && !resultShown && state.phase !== 'over') {
     paused = true;
-    showPause();
+    if (overlayKind !== 'update') showPause();
     lastTurnKey = '';
     syncBattleUi(true);
   }

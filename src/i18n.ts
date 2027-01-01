@@ -57,6 +57,8 @@ export const STRINGS: Dict = {
   'battle.angle': { he: 'זווית', en: 'Angle' },
   'battle.power': { he: 'עוצמה', en: 'Power' },
   'battle.facing': { he: 'כיוון', en: 'Flip' },
+  'battle.flip': { he: 'היפוך צד', en: 'Flip side' },
+  'battle.fine': { he: 'כוונון', en: 'Fine aim' },
   'battle.weapon': { he: 'נשק', en: 'Weapon' },
   'battle.ammo': { he: 'פגזים', en: 'Ammo' },
   'battle.turnN': { he: 'תור {n}', en: 'Turn {n}' },

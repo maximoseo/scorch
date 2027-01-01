@@ -64,17 +64,18 @@ def place(o, world_center, pivot, parent=None, parent_pivot=(0, 0, 0)):
 
 
 def box(name, size, material, bevel=0.05, rot=None):
+    # unit cube has edge 1, so scale by the full target size (not size/2)
     bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0))
     o = bpy.context.active_object
     o.name = name
-    o.scale = (size[0] / 2, size[1] / 2, size[2] / 2)
+    o.scale = (size[0], size[1], size[2])
     if rot:
         o.rotation_euler = rot
     bpy.ops.object.transform_apply(scale=True, rotation=True)
     if bevel:
         m = o.modifiers.new("bev", 'BEVEL')
         m.width = bevel
-        m.segments = 2
+        m.segments = 1
         bpy.ops.object.modifier_apply(modifier=m.name)
     o.data.materials.append(material)
     return o
@@ -105,21 +106,20 @@ def track_side(side, sy, p, body, bp):
     for i in range(n):
         x = -L / 2 + H * 0.4 + (i + 0.5) * (L - H * 0.8) / n
         for zz in (H - 0.06, 0.06):
-            place(box(f"Link_{side}_{i}_{zz:.0f}", (0.28, W + 0.06, 0.16), LINK, bevel=0.02),
+            place(box(f"Link_{side}_{i}_{zz:.0f}", (0.28, W + 0.06, 0.16), LINK, bevel=0.0),
                   (x, sy, zz), (x, sy, zz), body, bp)
     nw = p["wheels"]
     for i in range(nw):
         x = -L / 2 + H * 0.55 + (i + 0.5) * (L - H * 1.1) / nw
         wc = (x, sy, wr + 0.08)
-        place(cyl(f"Wheel_{side}{i}", wr, W * 0.7, WHEEL, axis='Y', verts=14), wc, wc, body, bp)
-        place(cyl(f"Hub_{side}{i}", wr * 0.4, W * 0.74, RUBBER, axis='Y', verts=10), wc, wc, body, bp)
+        place(cyl(f"Wheel_{side}{i}", wr, W * 0.7, WHEEL, axis='Y', verts=10), wc, wc, body, bp)
     sx = -L / 2 + H * 0.35
     sc = (sx, sy, zc)
     place(cyl(f"Sprocket_{side}", wr * 0.95, W * 0.8, WHEEL, axis='Y', verts=12), sc, sc, body, bp)
     for k in range(8):
         a = k * math.pi / 4
         tc = (sx + math.cos(a) * wr * 0.95, sy, zc + math.sin(a) * wr * 0.95)
-        place(box(f"Tooth_{side}{k}", (0.18, W * 0.8, 0.18), LINK, bevel=0.02), tc, tc, body, bp)
+        place(box(f"Tooth_{side}{k}", (0.18, W * 0.8, 0.18), LINK, bevel=0.0), tc, tc, body, bp)
     ix = L / 2 - H * 0.35
     ic = (ix, sy, zc)
     place(cyl(f"Idler_{side}", wr * 0.8, W * 0.75, WHEEL, axis='Y', verts=14), ic, ic, body, bp)
@@ -166,7 +166,7 @@ def build(cls, p):
 
     # barrel (origin at turret centre so it pitches around the breech)
     bl = p["barrelLen"]
-    bx = p["turretLen"] / 2 + 0.2
+    bx = p["turretLen"] / 2 - 0.3  # breech starts inside the mantlet
     barrel = cyl("Barrel", p["barrelR"], bl, BARREL, axis='X', verts=12)
     place(barrel, (tx + bx + bl / 2, 0, ty), tp, turret, tp)
     mb = cyl("Muzzle", p["barrelR"] * 1.6, 0.5, DETAIL, axis='X', verts=12)
@@ -213,6 +213,22 @@ def build(cls, p):
             o.data.transform(Matrix.Scale(U, 4))
         o.location = Vector(o.location) * U
     bpy.context.view_layer.update()
+
+    # structural test: key parts must touch their parent (no floating pieces)
+    def world_aabb(o):
+        pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
+        mn = Vector((min(p[i] for p in pts) for i in range(3)))
+        mx = Vector((max(p[i] for p in pts) for i in range(3)))
+        return mn, mx
+
+    def touches(a, b, margin=1.5):
+        amin, amax = world_aabb(a)
+        bmin, bmax = world_aabb(b)
+        return all(amin[i] <= bmax[i] + margin and bmin[i] <= amax[i] + margin for i in range(3))
+
+    assert touches(turret, body), f"{cls}: turret floats above hull"
+    assert touches(barrel, turret), f"{cls}: barrel detached from turret"
+    assert touches(bpy.data.objects["Track_L"], body), f"{cls}: track detached from hull"
 
     total = sum(tris(o) for o in bpy.data.objects if o.type == 'MESH')
     print(f"[tank] {cls}: {total} triangles")

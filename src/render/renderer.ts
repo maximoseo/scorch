@@ -224,6 +224,24 @@ function loadModel(cls: string): Promise<THREE.Group> {
   return p;
 }
 
+let sharedGlow: THREE.Texture | null = null;
+function glowTexture(): THREE.Texture {
+  if (sharedGlow) return sharedGlow;
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  g.addColorStop(0, 'rgba(255,255,255,1)');
+  g.addColorStop(0.35, 'rgba(255,255,255,0.6)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 64, 64);
+  sharedGlow = new THREE.CanvasTexture(c);
+  sharedGlow.colorSpace = THREE.SRGBColorSpace;
+  return sharedGlow;
+}
+
 function treadTexture(): THREE.Texture {
   const c = document.createElement('canvas');
   c.width = 64;
@@ -484,10 +502,10 @@ class ProjectileView {
     else if (weapon === 'roller' || weapon === 'bouncer') geo = new THREE.SphereGeometry(4.5, 12, 10);
     else if (weapon === 'dirt') geo = new THREE.IcosahedronGeometry(5, 0);
     else geo = new THREE.ConeGeometry(3, 12, 10);
-    this.body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.7, roughness: 0.4 }));
+    this.body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, roughness: 0.35 }));
     this.group.add(this.body);
-    this.glow = new THREE.Sprite(new THREE.SpriteMaterial({ color, transparent: true, opacity: 0.6, blending: THREE.AdditiveBlending, depthWrite: false }));
-    this.glow.scale.setScalar(22);
+    this.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
+    this.glow.scale.setScalar(26);
     this.group.add(this.glow);
     this.trailPos = new Float32Array(140 * 3);
     this.trailGeo = new THREE.BufferGeometry();
@@ -547,6 +565,8 @@ export class Renderer {
   private lavaMeshes: THREE.Mesh[] = [];
   private props = new THREE.Group();
   private ridges = new THREE.Group();
+  private skyLife = new THREE.Group();
+  private planeX = 0;
   private sky: THREE.Mesh | null = null;
   private key: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
@@ -591,7 +611,7 @@ export class Renderer {
     this.soft = new PointCloud(900, false);
     this.glow = new PointCloud(700, true);
     this.debris = new Debris(220);
-    this.scene.add(this.soft.points, this.glow.points, this.debris.mesh, this.props, this.ridges);
+    this.scene.add(this.soft.points, this.glow.points, this.debris.mesh, this.props, this.ridges, this.skyLife);
     this.tread = treadTexture();
 
     this.key = new THREE.DirectionalLight('#ffc07a', 3.0);
@@ -748,20 +768,62 @@ export class Renderer {
     };
     const ridge = (z: number, base: number, amp: number, color: string, phase: number) => {
       const shape = new THREE.Shape();
-      shape.moveTo(-600, -900);
-      for (let i = 0; i <= 60; i++) {
-        const x = -600 + (i / 60) * (WORLD.w + 1200);
-        const y = base + Math.sin(i * 0.5 + phase) * amp * 0.5 + rnd(i + phase * 10) * amp;
+      shape.moveTo(-600, -1400);
+      const N = 48;
+      for (let i = 0; i <= N; i++) {
+        const x = -600 + (i / N) * (WORLD.w + 1200);
+        // smoother rolling profile (no sharp single-colour spikes)
+        const y = base + Math.sin(i * 0.42 + phase) * amp * 0.6 + Math.sin(i * 0.17 + phase * 2) * amp * 0.5 + rnd(i + phase * 10) * amp * 0.25;
         shape.lineTo(x, y);
       }
-      shape.lineTo(WORLD.w + 600, -900);
+      shape.lineTo(WORLD.w + 600, -1400);
       shape.closePath();
-      const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({ color, fog: true }));
+      const geo = new THREE.ShapeGeometry(shape);
+      // lit peaks → hazier shaded foot
+      const pos = geo.attributes.position;
+      const colors = new Float32Array(pos.count * 3);
+      const lit = hex(color).lerp(new THREE.Color('#ffffff'), 0.28);
+      const foot = hex(color).lerp(hex(a.fog), 0.55);
+      for (let i = 0; i < pos.count; i++) {
+        const y = pos.getY(i);
+        const t = Math.max(0, Math.min(1, (y - (base - amp)) / (amp * 2.2)));
+        const c = foot.clone().lerp(lit, t);
+        colors[i * 3] = c.r;
+        colors[i * 3 + 1] = c.g;
+        colors[i * 3 + 2] = c.b;
+      }
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: true }));
       m.position.z = z;
       this.ridges.add(m);
     };
-    ridge(-520, -360, 120, a.ridgeFar, 1);
-    ridge(-320, -430, 90, a.ridgeNear, 4);
+    ridge(-520, -300, 130, a.ridgeFar, 1);
+    ridge(-320, -360, 100, a.ridgeNear, 4);
+
+    // sky life: a distant plane with a contrail and a small bird flock
+    this.skyLife.clear();
+    const dark = new THREE.MeshBasicMaterial({ color: '#2a2438', fog: false, transparent: true, opacity: 0.7 });
+    const plane = new THREE.Group();
+    const fus = new THREE.Mesh(new THREE.BoxGeometry(16, 2.4, 2), dark);
+    const wing = new THREE.Mesh(new THREE.BoxGeometry(5, 1, 14), dark);
+    wing.position.x = -1;
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(3, 4, 1), dark);
+    tail.position.x = -7;
+    plane.add(fus, wing, tail);
+    plane.position.set(0, 320, -700);
+    plane.name = 'plane';
+    this.skyLife.add(plane);
+    this.planeX = -WORLD.w;
+    const birdMat = new THREE.LineBasicMaterial({ color: '#2a2438', transparent: true, opacity: 0.65, fog: false });
+    for (let i = 0; i < 4; i++) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array([-5, 0, 0, 0, 2, 0, 0, 2, 0, 5, 0, 0]), 3));
+      const bird = new THREE.LineSegments(g, birdMat);
+      bird.position.set(120 + i * 60 + rnd(i) * 40, 250 + rnd(i + 5) * 70, -650);
+      bird.name = 'bird';
+      bird.userData.ph = rnd(i + 9) * 6;
+      this.skyLife.add(bird);
+    }
 
     // props & scenery
     this.props.clear();
@@ -1272,7 +1334,7 @@ export class Renderer {
   private updateCamera(state: GameState, dt: number): void {
     const cur = state.tanks[state.order[state.turnIndex]!]!;
     const size = TANK_CLASSES[cur.cls].size;
-    const minScale = Math.max(this.cssW / 920, this.cssH / 640, 64 / (52 * size));
+    const minScale = Math.max(this.cssW / 920, this.cssH / 500, 96 / (52 * size));
     let targetScale = minScale;
     let tx = cur.x;
     // Surface near 55% down: ground fills the lower half, sky above carries clouds/sun.
@@ -1429,6 +1491,18 @@ export class Renderer {
     // fires
     this.drawFires(state);
     this.ambientParticles(state);
+    // drift the plane and bob the birds
+    this.planeX += dt * 26;
+    if (this.planeX > WORLD.w + 300) this.planeX = -300;
+    const plane = this.skyLife.getObjectByName('plane');
+    if (plane) plane.position.x = this.planeX;
+    for (const b of this.skyLife.children) {
+      if (b.name === 'bird') {
+        b.position.x += dt * 14;
+        if (b.position.x > WORLD.w + 200) b.position.x = -200;
+        b.position.y += Math.sin(this.time * 3 + (b.userData.ph as number)) * dt * 6;
+      }
+    }
 
     this.soft.update(dt, state.wind);
     this.glow.update(dt, state.wind);

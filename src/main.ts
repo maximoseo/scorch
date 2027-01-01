@@ -145,6 +145,8 @@ const ICON_SOUND_OFF = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColo
 const ICON_WIND = `<svg viewBox="0 0 34 14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h26M23 2l6 5-6 5"/></svg>`;
 const ICON_LEFT = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 5l-7 7 7 7z"/></svg>`;
 const ICON_RIGHT = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9 5l7 7-7 7z"/></svg>`;
+const ICON_FLIP = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>`;
+const ICON_SLIDERS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2.4" fill="currentColor"/><circle cx="8" cy="16" r="2.4" fill="currentColor"/></svg>`;
 
 const LOGO_SVG = `<svg viewBox="0 0 220 150" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <defs>
@@ -297,7 +299,8 @@ function renderCampaign(): void {
         <div class="stage-num">${status === 'done' ? '✓' : st.id}</div>
         <div class="stage-info">
           <strong>${name} ${st.boss ? `<span class="boss-badge">${t('campaign.boss')}</span>` : ''}</strong>
-          <small>${goalText(st)} · ${arena} · ${t(`diff.${st.difficulty}`)}</small>
+          <small><span class="arena-dot" style="background:${ARENAS[st.arena].strata[0]}"></span>${arena} · ${goalText(st)}</small>
+          <small>${t(`diff.${st.difficulty}`)} · ${t('campaign.reward', { n: st.reward })}</small>
           ${starRow}
         </div>
         ${status === 'current' && !campaign.done ? `<button class="btn btn-hot btn-sm" data-action="camp-play" data-stage="${st.id}">${t('campaign.play')}</button>` : status === 'locked' ? `<span class="pill">${t('campaign.locked')}</span>` : ''}
@@ -381,8 +384,7 @@ interface BattleRefs {
   turnPill: HTMLElement;
   windChip: HTMLElement;
   strip: HTMLElement;
-  fuelBar: HTMLElement;
-  fuelWrap: HTMLElement;
+  fuelBars: HTMLElement[];
   sliders: HTMLElement;
   angle: HTMLInputElement;
   power: HTMLInputElement;
@@ -451,30 +453,37 @@ function renderBattle(): void {
   app.innerHTML = `
     <div class="battle">
       <canvas id="battle-canvas" aria-label="Scorch battlefield"></canvas>
-      <div class="hud">
-        <button class="icon-btn" data-action="battle-pause" aria-label="${t('battle.pause')}">${ICON_PAUSE}</button>
-        <div class="hud-center"><span class="turn-pill"></span><span class="wind-chip" data-wind>${ICON_WIND}<bdi dir="ltr"><b></b></bdi><small>${t('battle.wind')}</small></span></div>
-        <button class="icon-btn" data-action="sound-toggle" aria-label="sound"></button>
+      <div class="top-stack">
+        <div class="hud">
+          <button class="icon-btn" data-action="battle-pause" aria-label="${t('battle.pause')}">${ICON_PAUSE}</button>
+          <div class="hud-center"><span class="turn-pill"></span><span class="wind-chip" data-wind>${ICON_WIND}<bdi dir="ltr"><b></b></bdi><small>${t('battle.wind')}</small></span></div>
+          <button class="icon-btn" data-action="sound-toggle" aria-label="sound"></button>
+        </div>
+        <div class="tanks-strip"></div>
+        <div class="drag-hint">${t('battle.dragHint')}</div>
       </div>
-      <div class="tanks-strip"></div>
       <div class="aim-readout">
         <div class="aim-group"><span>${t('battle.angle')}</span><button class="fine-btn" data-action="angle-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="angle"></b></bdi><button class="fine-btn" data-action="angle-plus" aria-label="+1">+</button></div>
         <div class="aim-group"><span>${t('battle.power')}</span><button class="fine-btn" data-action="power-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="power"></b></bdi><button class="fine-btn" data-action="power-plus" aria-label="+1">+</button></div>
-        <button class="fine-btn wide" data-action="toggle-sliders">${t('battle.sliders')}</button>
-        <button class="fine-btn wide" data-action="facing">${t('battle.facing')}</button>
+        <button class="fine-btn wide" data-action="facing" aria-label="${t('battle.flip')}">${ICON_FLIP}<span>${t('battle.flip')}</span></button>
+        <button class="fine-btn wide" data-action="toggle-sliders" aria-label="${t('battle.fine')}">${ICON_SLIDERS}<span>${t('battle.fine')}</span></button>
       </div>
       <div class="sliders" hidden>
         <input type="range" data-input="angle" min="0" max="89" step="1" aria-label="${t('battle.angle')}" />
         <input type="range" data-input="power" min="10" max="100" step="1" aria-label="${t('battle.power')}" />
       </div>
       <div class="dock">
-        <button class="drive-btn" data-drive="-1" aria-label="${t('battle.drive')}">${ICON_LEFT}</button>
+        <div class="drive-wrap">
+          <button class="drive-btn" data-drive="-1" aria-label="${t('battle.drive')}">${ICON_LEFT}</button>
+          <div class="fuel-mini" title="${t('battle.fuel')}"><i></i></div>
+        </div>
         <button class="weapon-btn" data-action="weapon-open"></button>
-        <button class="drive-btn" data-drive="1" aria-label="${t('battle.drive')}">${ICON_RIGHT}</button>
+        <div class="drive-wrap">
+          <button class="drive-btn" data-drive="1" aria-label="${t('battle.drive')}">${ICON_RIGHT}</button>
+          <div class="fuel-mini" title="${t('battle.fuel')}"><i></i></div>
+        </div>
         <button class="fire-btn" data-action="fire"><span></span></button>
       </div>
-      <div class="fuel-wrap"><span>${t('battle.fuel')}</span><div class="fuel-bar"><i></i></div></div>
-      <div class="drag-hint">${t('battle.dragHint')}</div>
       <div class="finger-label" hidden></div>
       <div class="foe-indicator" hidden></div>
     </div>`;
@@ -493,8 +502,7 @@ function renderBattle(): void {
     turnPill: app.querySelector('.turn-pill') as HTMLElement,
     windChip: app.querySelector('[data-wind]') as HTMLElement,
     strip: app.querySelector('.tanks-strip') as HTMLElement,
-    fuelBar: app.querySelector('.fuel-bar i') as HTMLElement,
-    fuelWrap: app.querySelector('.fuel-wrap') as HTMLElement,
+    fuelBars: Array.from(app.querySelectorAll('.fuel-mini i')) as HTMLElement[],
     sliders: app.querySelector('.sliders') as HTMLElement,
     angle: app.querySelector('[data-input="angle"]') as HTMLInputElement,
     power: app.querySelector('[data-input="power"]') as HTMLInputElement,
@@ -697,7 +705,8 @@ function syncBattleUi(force = false): void {
 
   refs.fire.querySelector('span')!.textContent = aim && human ? t('battle.fire') : t('battle.aiming');
   refs.sliders.hidden = !slidersOpen;
-  refs.fuelWrap.style.opacity = human && aim ? '1' : '0';
+  const hint = app.querySelector('.drag-hint') as HTMLElement | null;
+  if (hint) hint.style.display = st.turn <= 2 || tutorialStep >= 0 ? '' : 'none';
   renderStrip();
   syncFuel();
 }
@@ -706,8 +715,11 @@ function syncFuel(): void {
   if (!state || !refs) return;
   const tank = currentTank(state);
   const pct = Math.max(0, Math.min(100, (tank.fuel / tank.fuelMax) * 100));
-  refs.fuelBar.style.width = `${pct}%`;
-  refs.fuelBar.style.background = tank.emp > 0 ? '#ff6b6b' : pct > 30 ? '#5aa8ff' : '#ffd166';
+  const color = tank.emp > 0 ? '#ff6b6b' : pct > 30 ? '#5aa8ff' : '#ffd166';
+  for (const bar of refs.fuelBars) {
+    bar.style.width = `${pct}%`;
+    bar.style.background = color;
+  }
 }
 
 function renderStrip(): void {

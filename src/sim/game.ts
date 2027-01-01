@@ -45,6 +45,7 @@ export interface Tank {
   tilt: number;
   fallVy: number | null;
   fallFrom: number;
+  fallOwner?: number;
   slideTo?: number;
   aiDrive: { dir: -1 | 1; left: number; stuck?: number } | null;
   aiDrove: boolean;
@@ -614,7 +615,6 @@ export function fireWeapon(
   t.aiDrive = null;
   state.shotDamage = 0;
   state.salvoHits = 0;
-  t.rangeBonus = false;
   state.shotTarget = undefined;
   state.lastImpact = null; // each shot learns from its own impact only
 
@@ -644,6 +644,8 @@ export function fireWeapon(
     return true;
   }
 
+  // Only an aimed attack spends a near-miss guide.
+  t.rangeBonus = false;
   if (weapon === 'airstrike') {
     if (t.ammo.airstrike !== Infinity) t.ammo.airstrike -= 1;
     t.shots++;
@@ -854,7 +856,6 @@ function explode(
     const d = Math.hypot(state.tower.x - x, state.tower.y - 20 - y);
     if (d < radius * 1.5) {
       state.tower.hp = Math.max(0, state.tower.hp - Math.round(damage * 0.6 * (1 - d / (radius * 1.5))));
-      if (state.tower.hp <= 0) checkVictory(state);
     }
   }
 
@@ -872,7 +873,9 @@ function explode(
         Math.abs(tank.x - x) > radius * 0.5 || !soil.loose) continue;
     compactBed(soil, tank);
   }
+  soil.looseOwner = ownerId;
   refreshGround(state);
+  if (state.tower && state.tower.hp <= 0) checkVictory(state);
 }
 
 function compactBed(soil: Terrain, tank: Tank): void {
@@ -896,6 +899,7 @@ function refreshGround(state: GameState): void {
     const ground = support(t, soil);
     if (t.alive && ground > t.y + 20) {
       t.fallVy = 0;
+      t.fallOwner = soil.looseOwner;
       t.fallFrom = t.y;
     } else {
       if (t.alive && ground > t.y + 4) emit(state, { type:'fall', tankId:t.id, x:t.x, y:ground });
@@ -1007,6 +1011,8 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
 
 export function checkVictory(state: GameState): boolean {
   if (state.winner) return true;
+  // A surviving tank can still die on landing, even after the last shell is gone.
+  if (state.tanks.some(t => t.alive && t.fallVy !== null)) return false;
   if (state.tower && state.tower.hp <= 0) {
     state.winner = 'enemy';
     state.winnerTank = null;
@@ -1062,11 +1068,13 @@ function stepFall(state: GameState, t: Tank, h: number): boolean {
   const fall = ground - t.fallFrom;
   t.y = ground;
   t.fallVy = null;
+  const owner = t.fallOwner ?? -1;
+  t.fallOwner = undefined;
   t.driveVel = 0;
   if (fall > 4) emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
   if (fall > 50) {
     const lethal = fall > 140;
-    applyDamage(state, t, lethal ? 999 : Math.round((fall - 50) * 0.55), -1, t.x, t.y, lethal);
+    applyDamage(state, t, lethal ? 999 : Math.round((fall - 50) * 0.55), owner, t.x, t.y, lethal);
   }
   if (t.alive) checkDriveContacts(state, t);
   return true;
@@ -1252,7 +1260,7 @@ function stepSim(state: GameState, h: number): void {
 
   if (state.phase === 'between') {
     state.betweenLeft -= h;
-    if (state.betweenLeft <= 0) nextTurn(state);
+    if (state.betweenLeft <= 0 && !state.tanks.some(t => t.alive && t.fallOwner !== undefined && t.fallVy !== null)) nextTurn(state);
     return;
   }
 
@@ -1377,7 +1385,7 @@ export interface SavedBattle {
   goal: Goal;
   turnLimit: number | null;
   tower: Tower | null;
-  terrain: { loose?: number; scorch?: number[]; cols: number; h: number[]; bridges: Bridge[]; lava: LavaPool[] };
+  terrain: { loose?: number; looseOwner?: number; scorch?: number[]; cols: number; h: number[]; bridges: Bridge[]; lava: LavaPool[] };
   tanks: Tank[];
   order: number[];
   turnIndex: number;
@@ -1410,6 +1418,7 @@ export function serializeBattle(state: GameState): SavedBattle | null {
     terrain: {
       cols: state.terrain.cols,
       loose: state.terrain.loose,
+      looseOwner: state.terrain.loose ? state.terrain.looseOwner : undefined,
       scorch: Array.from(state.terrain.scorch),
       h: Array.from(state.terrain.h),
       bridges: state.terrain.bridges,
@@ -1452,7 +1461,8 @@ export function deserializeBattle(data: SavedBattle): GameState {
     return { ...t, driveDir: 0 as const, ammo: { ...t.ammo, baby: Infinity } };
   });
   const terrain = Terrain.fromData(data.terrain.cols, data.terrain.h, data.arena, data.terrain.bridges, data.terrain.lava);
-  terrain.loose = Number.isInteger(data.terrain.loose) ? clamp(data.terrain.loose!, 0, 54) : 54;
+  terrain.loose = Number.isInteger(data.terrain.loose) ? clamp(data.terrain.loose!, 0, 54) : 0;
+  terrain.looseOwner = data.terrain.looseOwner ?? -1;
   if (data.terrain.scorch?.length === terrain.cols) terrain.scorch.set(data.terrain.scorch);
   for (const t of tanks) if (t.fallVy === null) t.prevY = t.y = support(t, terrain);
   return {

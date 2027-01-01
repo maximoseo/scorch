@@ -23,7 +23,7 @@ import {
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from './sim/weapons';
 import { TANK_CLASSES, TANK_CLASS_ORDER, classUnlocked, PAINTS, CALLSIGNS_EN, CALLSIGNS_HE, type TankClassId } from './sim/tanks';
 import { ARENAS, ARENA_ORDER, type ArenaId } from './sim/arenas';
-import { migrateCampaignSave, stageStars, resetCampaignProgress, type CampaignSave } from './sim/save';
+import { damageScrap, migrateCampaignSave, stageStars, resetCampaignProgress, type CampaignSave } from './sim/save';
 import { backAction, quickRoster, repeatOptions, tutorialAdvance, SingleTimer, type OverlayKind } from './platform/uiLogic';
 import { APP_VERSION, WHATS_NEW } from './version';
 import { checkForUpdate, nativeBridge, type VersionManifest } from './platform/updater';
@@ -951,7 +951,7 @@ function showResult(): void {
     const me = st.tanks.find((tk) => tk.human) ?? st.tanks[0]!;
     if (st.winner === 'player') {
       const stage = CAMPAIGN_STAGES[Math.min(CAMPAIGN_STAGES.length, activeStage) - 1]!;
-      const bonus = Math.min(220, Math.round(me.damage * 0.5));
+      const bonus = damageScrap(me.damage);
       reward = stage.reward + bonus;
       stars = stageStars(me.hp / me.maxHp, me.shots > 0 ? me.hits / me.shots : 0, stage.turnLimit ?? null, st.playerTurns);
       campaign.scrap += reward;

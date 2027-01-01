@@ -58,6 +58,7 @@ export class Terrain {
   readonly arena: ArenaId;
   bridges: Bridge[] = [];
   loose = 0;
+  looseOwner = -1; // Source of collapses while the last blast settles.
   readonly scorch: Float32Array;
   lava: LavaPool[] = [];
 

@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { ARENA_ORDER } from './arenas';
 import { clearAngle, MAX_TILT, support } from './contact';
 import { createBattle, deserializeBattle, fireWeapon, serializeBattle, update } from './game';
+import { damageScrap } from './save';
 import { makeRng } from './rng';
 import { TANK_CLASSES, TANK_CLASS_ORDER } from './tanks';
 import { Terrain, WORLD } from './terrain';
@@ -126,4 +127,77 @@ it('awards one extra missile for a multi-target salvo', () => {
   update(s,1/120);
   expect(owner.ammo.missile).toBe(before+1);
   expect(s.events.filter(e=>e.type==='bonus')).toHaveLength(1);
+});
+
+function nukeAt(x: number, shooterHp: number, targetHp: number, targetX: number) {
+  const s = createBattle({ mode: 'duel', seed: 12 });
+  s.terrain.h.fill(300);
+  s.barrels = [];
+  s.wind = 0;
+  const [shooter, target] = s.tanks;
+  Object.assign(shooter, { x: 250, y: 300, cls: 'standard', hp: shooterHp, armor: 0 });
+  Object.assign(target, { x: targetX, y: 300, cls: 'standard', hp: targetHp, armor: 0 });
+  shooter.ammo.nuke = 1;
+  expect(fireWeapon(s, { weapon: 'nuke' })).toBe(true);
+  Object.assign(s.projectile!, { x, y: 300, vx: 0, vy: 0, age: 0.5 });
+  update(s, 1/120);
+  return s;
+}
+
+it('waits for the last survivor to land before declaring a nuke draw', () => {
+  const s = nukeAt(250, 80, 1, 350);
+  expect(s.tanks[0]).toMatchObject({ hp: 15, fallVy: 0 });
+  expect(s.tanks[1].alive).toBe(false);
+  expect(s.winner).toBeNull();
+  expect(s.events.some(e => e.type === 'win')).toBe(false);
+  for (let i = 0; i < 120; i++) update(s, 1/120);
+  expect(s.tanks[0]).toMatchObject({ alive: false, fallVy: null });
+  expect(s.winner).toBe('draw');
+  expect(s.events.filter(e => e.type === 'win')).toHaveLength(1);
+});
+
+it('credits the shooter for a lethal crater landing even after saving mid-fall', () => {
+  const s = nukeAt(650, 100, 140, 650);
+  expect(s.tanks[0].damage).toBe(108);
+  const resumed = deserializeBattle(JSON.parse(JSON.stringify(serializeBattle(s))));
+  for (const game of [s, resumed]) {
+    for (let i = 0; i < 120; i++) update(game, 1/120);
+    expect(game.tanks[0]).toMatchObject({ damage: 140, kills: 1 });
+    expect(damageScrap(game.tanks[0].damage)).toBe(70);
+    expect(game.winner).toBe('player');
+  }
+});
+
+it('keeps pre-settling v1 craters intact while aiming', () => {
+  const s = createBattle({ mode: 'hotseat', seed: 38 });
+  s.terrain.carve(420, s.terrain.y(420) + 32, 60);
+  const save = structuredClone(serializeBattle(s)!);
+  delete save.terrain.loose;
+  const loaded = deserializeBattle(save);
+  for (let i = 0; i < 100; i++) update(loaded, 1/120);
+  expect(Array.from(loaded.terrain.h)).toEqual(save.terrain.h);
+  expect(loaded.terrain.loose).toBe(0);
+});
+
+it.each(['shield', 'emp'] as const)('keeps the next-shot guide through %s', weapon => {
+  const s = createBattle({ mode: 'hotseat', seed: 1 });
+  const owner = s.tanks[0];
+  owner.rangeBonus = true;
+  owner.ammo[weapon] = 1;
+  expect(fireWeapon(s, { weapon })).toBe(true);
+  expect(owner.rangeBonus).toBe(true);
+});
+
+it('credits the full blast and landing damage but no subsequent driving accident', () => {
+  const s = nukeAt(650, 100, 200, 650);
+  for (let i = 0; i < 120; i++) update(s, 1/120);
+  const [owner, target] = s.tanks;
+  expect(owner.damage).toBe(200 - target.hp);
+  expect(owner.damage).toBe(152);
+  expect(damageScrap(owner.damage)).toBe(76);
+  const ground = target.y;
+  Object.assign(target, { y: ground - 1, fallFrom: ground - 100, fallVy: 300 });
+  update(s, 1/120);
+  expect(target.hp).toBe(20);
+  expect(owner.damage).toBe(152);
 });

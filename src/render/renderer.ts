@@ -1081,10 +1081,25 @@ export class Renderer {
     this.impactZoom = 0;
   }
 
+  worldToScreen(x: number, wy: number): { x: number; y: number } {
+    const v = new THREE.Vector3(x, Y(wy), 0).project(this.camera);
+    return { x: (v.x * 0.5 + 0.5) * this.cssW, y: (-v.y * 0.5 + 0.5) * this.cssH };
+  }
+
+  screenToWorld(px: number, py: number): { x: number; y: number } {
+    const ndc = new THREE.Vector2((px / this.cssW) * 2 - 1, -(py / this.cssH) * 2 + 1);
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(ndc, this.camera);
+    const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+    const hit = new THREE.Vector3();
+    ray.ray.intersectPlane(plane, hit);
+    return { x: hit.x, y: -hit.y };
+  }
+
   private updateCamera(state: GameState, dt: number): void {
     const cur = state.tanks[state.order[state.turnIndex]!]!;
     const size = TANK_CLASSES[cur.cls].size;
-    const minScale = Math.max(this.cssW / 920, this.cssH / 760, 60 / (52 * size));
+    const minScale = Math.max(this.cssW / 920, this.cssH / 640, 64 / (52 * size));
     let targetScale = minScale;
     let tx = cur.x;
     let ty = cur.y - 120;

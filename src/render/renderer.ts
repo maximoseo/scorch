@@ -130,7 +130,7 @@ class Debris {
   constructor(cap: number) {
     this.cap = cap;
     const geo = new THREE.DodecahedronGeometry(1, 0);
-    const mat = new THREE.MeshStandardMaterial({ color: '#6b4a3a', roughness: 0.9 });
+    const mat = new THREE.MeshStandardMaterial({ color: '#6b4a3a', roughness: 0.9, fog: false });
     this.mesh = new THREE.InstancedMesh(geo, mat, cap);
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.count = 0;
@@ -380,6 +380,7 @@ class TankView {
           mesh.material = cm;
           this.tracks.push(mesh);
         }
+        (mesh.material as THREE.MeshStandardMaterial).fog = false;
       }
       if (o.name.startsWith('Wheel')) this.wheels.push(o);
       if (o.name === 'Barrel') this.barrel = o;
@@ -505,7 +506,7 @@ class ProjectileView {
     else if (weapon === 'roller' || weapon === 'bouncer') geo = new THREE.SphereGeometry(4.5, 12, 10);
     else if (weapon === 'dirt') geo = new THREE.IcosahedronGeometry(5, 0);
     else geo = new THREE.ConeGeometry(3, 12, 10);
-    this.body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, roughness: 0.35 }));
+    this.body = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.9, roughness: 0.35, fog: false }));
     this.group.add(this.body);
     this.glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTexture(), color, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.glow.scale.setScalar(26);
@@ -642,6 +643,11 @@ export class Renderer {
   private lastTurn = 0;
   private establishLeft = 0;
   private spawnXs: number[] = [];
+  private detail = new THREE.Group();
+  private stones: THREE.InstancedMesh | null = null;
+  private stoneData: Array<{ x: number; depth: number; s: number; rot: number }> = [];
+  private strataLines: Array<{ line: THREE.Line; offset: number }> = [];
+  private detailDummy = new THREE.Object3D();
   private quality: 'high' | 'medium' | 'low' = 'high';
   private frameAvg = 16;
   ready: Promise<void>;
@@ -660,7 +666,7 @@ export class Renderer {
     this.soft = new PointCloud(900, false);
     this.glow = new PointCloud(700, true);
     this.debris = new Debris(220);
-    this.scene.add(this.soft.points, this.glow.points, this.debris.mesh, this.props, this.ridges, this.skyLife);
+    this.scene.add(this.soft.points, this.glow.points, this.debris.mesh, this.props, this.ridges, this.skyLife, this.detail);
     this.tread = treadTexture();
 
     this.key = new THREE.DirectionalLight('#ffc07a', 3.0);
@@ -668,8 +674,9 @@ export class Renderer {
     this.key.castShadow = true;
     this.key.shadow.mapSize.set(2048, 2048);
     const sc = this.key.shadow.camera;
-    sc.left = -700; sc.right = 700; sc.top = 700; sc.bottom = -700; sc.near = 1; sc.far = 2200;
-    this.key.shadow.bias = -0.0004;
+    sc.left = -420; sc.right = 420; sc.top = 420; sc.bottom = -420; sc.near = 1; sc.far = 2200;
+    this.key.shadow.bias = -0.0001;
+    this.key.shadow.normalBias = 1.5; // kills shadow-acne hatching on the hull
     this.scene.add(this.key, this.key.target);
     // cool rim/back light so tanks read against the ground in daylight
     this.rimLight = new THREE.DirectionalLight('#bcd0ff', 1.5);
@@ -714,6 +721,7 @@ export class Renderer {
     this.renderer.setSize(this.cssW, this.cssH, false);
     this.camera.aspect = this.cssW / this.cssH;
     this.camera.updateProjectionMatrix();
+    if (this.sky) (this.sky.material as THREE.ShaderMaterial).uniforms.aspect.value = this.cssW / this.cssH;
   }
 
   setQuality(q: 'high' | 'medium' | 'low'): void {
@@ -769,17 +777,19 @@ export class Renderer {
     // sky gradient plane (camera-attached so sun/clouds stay in frame at any zoom)
     if (this.sky) this.sky.parent?.remove(this.sky);
     const skyMat = new THREE.ShaderMaterial({
-      side: THREE.DoubleSide,
       depthWrite: false,
+      depthTest: false,
       uniforms: {
         c0: { value: hex(a.sky[0]) }, c1: { value: hex(a.sky[1]) },
         c2: { value: hex(a.sky[2]) }, c3: { value: hex(a.sky[3]) },
         sun: { value: hex(a.sun) }, sunPos: { value: new THREE.Vector2(a.sunX, a.sunY) },
         night: { value: this.arena === 'city' ? 1 : 0 },
+        aspect: { value: this.cssW / this.cssH },
       },
-      vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0); }`,
+      // screen-space quad: uv 0..1 maps exactly to the screen at any zoom/orientation
+      vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,1.0,1.0); }`,
       fragmentShader: `
-        varying vec2 vUv; uniform vec3 c0,c1,c2,c3,sun; uniform vec2 sunPos; uniform float night;
+        varying vec2 vUv; uniform vec3 c0,c1,c2,c3,sun; uniform vec2 sunPos; uniform float night; uniform float aspect;
         float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
         float noise(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f);
           return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
@@ -787,33 +797,34 @@ export class Renderer {
         void main(){
           float t = 1.0 - vUv.y;
           vec3 col = t<0.4 ? mix(c0,c1,t/0.4) : t<0.72 ? mix(c1,c2,(t-0.4)/0.32) : mix(c2,c3,(t-0.72)/0.28);
-          vec2 sp = vec2(sunPos.x, 1.0-sunPos.y);
-          float d = distance(vUv*vec2(2.2,1.0), sp*vec2(2.2,1.0));
-          col += sun * (0.6*exp(-d*5.0) + 0.25*exp(-d*1.8));
-          float disc = smoothstep(0.10, 0.075, d);
-          col = mix(col, sun*1.6 + 0.25, disc);
-          // three layered cloud bands, always inside the frame
-          float cl = fbm(vUv*vec2(6.0,2.6) + vec2(2.0, t*1.2));
-          float band1 = smoothstep(0.30,0.40,t)*smoothstep(0.52,0.42,t);
-          float band2 = smoothstep(0.50,0.60,t)*smoothstep(0.74,0.62,t);
-          float band3 = smoothstep(0.72,0.80,t)*smoothstep(0.92,0.82,t);
+          // aspect-correct so the sun is a circle and clouds keep proportions
+          vec2 p = vUv*vec2(aspect,1.0);
+          vec2 sp = vec2(sunPos.x, 1.0-sunPos.y)*vec2(aspect,1.0);
+          float d = distance(p,sp);
+          col += sun * (0.45*exp(-d*4.0) + 0.18*exp(-d*1.5));
+          float disc = smoothstep(0.085, 0.06, d);
+          col = mix(col, sun*1.35 + 0.18, disc);
+          // three layered cloud bands across the free sky
+          float cl = fbm(vUv*vec2(aspect*2.5,2.6) + vec2(2.0, t*1.2));
+          float band1 = smoothstep(0.26,0.36,t)*smoothstep(0.50,0.40,t);
+          float band2 = smoothstep(0.44,0.54,t)*smoothstep(0.70,0.58,t);
+          float band3 = smoothstep(0.62,0.70,t)*smoothstep(0.86,0.76,t);
           float mask = max(band1, max(band2, band3));
           vec3 cloudCol = mix(col, sun, 0.4) + (night>0.5 ? -0.05 : 0.10);
-          col = mix(col, cloudCol, smoothstep(0.42,0.72,cl)*mask*0.8);
+          col = mix(col, cloudCol, smoothstep(0.42,0.72,cl)*mask*0.85);
           if (night>0.5) {
             vec2 g = floor(vUv*vec2(220.0,120.0));
             float s = step(0.992, hash(g));
             col += vec3(s)*0.7*smoothstep(0.5,0.0,t);
           }
           gl_FragColor = vec4(col,1.0);
+          #include <colorspace_fragment>
         }`,
     });
-    skyMat.depthTest = false;
-    skyMat.depthWrite = false;
-    this.sky = new THREE.Mesh(new THREE.PlaneGeometry(3400, 2100), skyMat);
-    this.sky.position.set(0, 0, -1600);
+    this.sky = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), skyMat);
+    this.sky.frustumCulled = false;
     this.sky.renderOrder = -10;
-    this.camera.add(this.sky);
+    this.scene.add(this.sky);
 
     // parallax ridges
     this.ridges.clear();
@@ -821,39 +832,58 @@ export class Renderer {
       const x = Math.sin(n * 127.1 + this.seed * 311.7) * 43758.5453;
       return x - Math.floor(x);
     };
+    // each ridge is a strip with several rows so the lit crest → dark hazed foot
+    // gradient is visible in the on-screen part; alternating facets read as rock
     const ridge = (z: number, base: number, amp: number, color: string, phase: number) => {
-      const shape = new THREE.Shape();
-      shape.moveTo(-600, -1400);
-      const N = 48;
+      const N = 56;
+      const offsets = [0, 15, 50, 120, 320];
+      const rows = offsets.length;
+      const crest: number[] = [];
+      const xs: number[] = [];
       for (let i = 0; i <= N; i++) {
-        const x = -600 + (i / N) * (WORLD.w + 1200);
-        // smoother rolling profile (no sharp single-colour spikes)
-        const y = base + Math.sin(i * 0.42 + phase) * amp * 0.6 + Math.sin(i * 0.17 + phase * 2) * amp * 0.5 + rnd(i + phase * 10) * amp * 0.25;
-        shape.lineTo(x, y);
+        xs.push(-600 + (i / N) * (WORLD.w + 1200));
+        crest.push(base + Math.sin(i * 0.42 + phase) * amp * 0.6 + Math.sin(i * 0.17 + phase * 2) * amp * 0.5 + rnd(i + phase * 10) * amp * 0.25);
       }
-      shape.lineTo(WORLD.w + 600, -1400);
-      shape.closePath();
-      const geo = new THREE.ShapeGeometry(shape);
-      // lit peaks → hazier shaded foot
-      const pos = geo.attributes.position;
-      const colors = new Float32Array(pos.count * 3);
-      const lit = hex(color).lerp(new THREE.Color('#ffffff'), 0.45);
-      const foot = hex(color).lerp(hex(a.fog), 0.7).lerp(new THREE.Color('#000000'), 0.12);
-      for (let i = 0; i < pos.count; i++) {
-        const y = pos.getY(i);
-        const t = Math.max(0, Math.min(1, (y - (base - amp)) / (amp * 2.2)));
-        const c = foot.clone().lerp(lit, t);
-        colors[i * 3] = c.r;
-        colors[i * 3 + 1] = c.g;
-        colors[i * 3 + 2] = c.b;
+      const pos = new Float32Array((N + 1) * rows * 3);
+      const col = new Float32Array((N + 1) * rows * 3);
+      const idx: number[] = [];
+      const baseC = hex(color);
+      const litC = baseC.clone().lerp(new THREE.Color('#ffffff'), 0.32);
+      const fogC = hex(a.fog);
+      const black = new THREE.Color('#000000');
+      for (let i = 0; i <= N; i++) {
+        const facet = i % 2 === 0 ? 1.0 : 0.88;
+        for (let r = 0; r < rows; r++) {
+          const v = (i * rows + r) * 3;
+          pos[v] = xs[i]!;
+          pos[v + 1] = crest[i]! - offsets[r]!;
+          pos[v + 2] = 0;
+          const depth = offsets[r]!;
+          const c = r === 0 ? litC.clone() : r === 1 ? baseC.clone() : baseC.clone().lerp(fogC, Math.min(1, (depth - 15) / 220)).lerp(black, 0.08 * r);
+          c.multiplyScalar(facet);
+          col[v] = c.r;
+          col[v + 1] = c.g;
+          col[v + 2] = c.b;
+        }
       }
-      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      for (let i = 0; i < N; i++) {
+        for (let r = 0; r < rows - 1; r++) {
+          const a0 = i * rows + r, b0 = (i + 1) * rows + r, c0 = (i + 1) * rows + r + 1, d0 = i * rows + r + 1;
+          idx.push(a0, b0, c0, a0, c0, d0);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      geo.setIndex(idx);
       const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: true }));
       m.position.z = z;
       this.ridges.add(m);
     };
-    ridge(-520, -300, 130, a.ridgeFar, 1);
-    ridge(-320, -360, 100, a.ridgeNear, 4);
+    const midColor = '#' + hex(a.ridgeFar).lerp(hex(a.ridgeNear), 0.5).getHexString();
+    ridge(-560, -250, 150, a.ridgeFar, 1);
+    ridge(-430, -320, 120, midColor, 2.5);
+    ridge(-300, -380, 100, a.ridgeNear, 4);
 
     // sky life: a distant plane with a contrail and a small bird flock
     this.skyLife.clear();
@@ -889,7 +919,7 @@ export class Renderer {
   }
 
   private buildProps(a: (typeof ARENAS)[ArenaId], rnd: (n: number) => number): void {
-    const std = (color: string, rough = 0.9) => new THREE.MeshStandardMaterial({ color, roughness: rough });
+    const std = (color: string, rough = 0.9) => new THREE.MeshStandardMaterial({ color, roughness: rough, fog: false });
     const add = (g: THREE.Group, x: number, z: number) => {
       g.position.set(x, Y(WORLD.h * 0.62), z);
       g.traverse((o) => {
@@ -1063,7 +1093,7 @@ export class Renderer {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 });
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, fog: false });
     this.terrainMesh = new THREE.Mesh(geo, mat);
     // cut-away face must NOT catch the tank shadow (no dark smear down the soil)
     this.terrainMesh.receiveShadow = false;
@@ -1081,7 +1111,7 @@ export class Renderer {
     topGeo.setAttribute('position', new THREE.BufferAttribute(topPos, 3));
     topGeo.setIndex(topIdx);
     topGeo.computeVertexNormals();
-    this.terrainTop = new THREE.Mesh(topGeo, new THREE.MeshStandardMaterial({ color: ARENAS[this.arena].strata[0], roughness: 1 }));
+    this.terrainTop = new THREE.Mesh(topGeo, new THREE.MeshStandardMaterial({ color: ARENAS[this.arena].strata[0], roughness: 1, fog: false }));
     this.terrainTop.receiveShadow = true;
     this.scene.add(this.terrainTop);
 
@@ -1090,6 +1120,124 @@ export class Renderer {
     this.rim = new THREE.Line(rimGeo, new THREE.LineBasicMaterial({ color: ARENAS[this.arena].rim, transparent: true, opacity: 0.85 }));
     this.rim.frustumCulled = false;
     this.scene.add(this.rim);
+    this.buildDetail();
+  }
+
+  private buildDetail(): void {
+    this.detail.clear();
+    this.strataLines = [];
+    this.stoneData = [];
+    const a = ARENAS[this.arena];
+    const rnd = (n: number) => {
+      const x = Math.sin(n * 91.7 + this.seed * 47.3) * 43758.5453;
+      return x - Math.floor(x);
+    };
+    // embedded stones in the cut face
+    const stoneMat = new THREE.MeshStandardMaterial({ color: hex(a.strata[2]).lerp(hex(a.strata[1]), 0.5), roughness: 1, fog: false });
+    this.stones = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0), stoneMat, 80);
+    this.stones.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.stones.frustumCulled = false;
+    for (let i = 0; i < 80; i++) {
+      this.stoneData.push({ x: rnd(i) * WORLD.w, depth: 24 + rnd(i + 100) * 300, s: 2 + rnd(i + 200) * 5, rot: rnd(i + 300) * 6 });
+    }
+    this.detail.add(this.stones);
+    // thin strata lines
+    const cols = Math.floor(WORLD.w / WORLD.step) + 1;
+    for (const offset of [45, 95, 170]) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cols * 3), 3));
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: hex(a.strata[2]).multiplyScalar(0.7), transparent: true, opacity: 0.5, fog: false }));
+      line.frustumCulled = false;
+      this.detail.add(line);
+      this.strataLines.push({ line, offset });
+    }
+    // small roots near the surface
+    const rootPts: number[] = [];
+    for (let i = 0; i < 26; i++) {
+      const x = rnd(i + 500) * WORLD.w;
+      const d = 4 + rnd(i + 600) * 16;
+      rootPts.push(x, 0, 1.5, x + (rnd(i + 700) - 0.5) * 10, -d, 1.5);
+    }
+    const rootGeo = new THREE.BufferGeometry();
+    rootGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(rootPts), 3));
+    const roots = new THREE.LineSegments(rootGeo, new THREE.LineBasicMaterial({ color: '#3a2a1c', transparent: true, opacity: 0.5, fog: false }));
+    roots.name = 'roots';
+    roots.userData.base = new Float32Array(rootPts);
+    roots.frustumCulled = false;
+    this.detail.add(roots);
+    // per-arena features in the cut face
+    if (this.arena === 'volcano') {
+      const pts: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const x = rnd(i + 800) * WORLD.w;
+        const d = 40 + rnd(i + 850) * 160;
+        pts.push(x, -d, 1.6, x + 24, -d - 30, 1.6, x + 24, -d - 30, 1.6, x + 40, -d - 10, 1.6);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pts), 3));
+      const cracks = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: '#ff6a2a', transparent: true, opacity: 0.85, fog: false }));
+      cracks.name = 'cracks';
+      cracks.userData.base = new Float32Array(pts);
+      cracks.frustumCulled = false;
+      this.detail.add(cracks);
+    } else if (this.arena === 'snow') {
+      const iceMat = new THREE.MeshStandardMaterial({ color: '#cfe6f4', roughness: 0.4, fog: false });
+      for (let i = 0; i < 6; i++) {
+        const lens = new THREE.Mesh(new THREE.SphereGeometry(6 + rnd(i + 900) * 6, 10, 6), iceMat);
+        lens.scale.set(1.8, 0.6, 0.5);
+        lens.name = 'ice';
+        lens.userData.x = rnd(i + 950) * WORLD.w;
+        lens.userData.depth = 40 + rnd(i + 980) * 140;
+        this.detail.add(lens);
+      }
+    } else if (this.arena === 'city') {
+      const pipeMat = new THREE.MeshStandardMaterial({ color: '#6a7078', roughness: 0.6, metalness: 0.4, fog: false });
+      for (let i = 0; i < 5; i++) {
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(2.5, 2.5, 26, 8), pipeMat);
+        pipe.rotation.z = Math.PI / 2;
+        pipe.name = 'pipe';
+        pipe.userData.x = rnd(i + 1000) * WORLD.w;
+        pipe.userData.depth = 50 + rnd(i + 1050) * 150;
+        this.detail.add(pipe);
+      }
+    }
+  }
+
+  private updateDetail(state: GameState): void {
+    const t = state.terrain;
+    if (this.stones) {
+      for (let i = 0; i < this.stoneData.length; i++) {
+        const d = this.stoneData[i]!;
+        this.detailDummy.position.set(d.x, Y(t.y(d.x) + d.depth), 1);
+        this.detailDummy.rotation.set(d.rot, d.rot * 0.6, 0);
+        this.detailDummy.scale.setScalar(d.s);
+        this.detailDummy.updateMatrix();
+        this.stones.setMatrixAt(i, this.detailDummy.matrix);
+      }
+      this.stones.instanceMatrix.needsUpdate = true;
+    }
+    const cols = Math.floor(WORLD.w / WORLD.step) + 1;
+    for (const { line, offset } of this.strataLines) {
+      const pos = line.geometry.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < cols; i++) pos.setXYZ(i, i * WORLD.step, Y(t.h[i]! + offset), 0.8);
+      pos.needsUpdate = true;
+    }
+    for (const child of this.detail.children) {
+      if (child.name === 'roots' || child.name === 'cracks') {
+        const pos = (child as THREE.LineSegments).geometry.attributes.position as THREE.BufferAttribute;
+        const base = child.userData.base as Float32Array;
+        for (let i = 0; i < pos.count; i++) {
+          const x = base[i * 3]!;
+          const localDepth = -base[i * 3 + 1]!;
+          pos.setXYZ(i, x, Y(t.y(x) + localDepth), base[i * 3 + 2]!);
+        }
+        pos.needsUpdate = true;
+      } else if (child.name === 'ice' || child.name === 'pipe') {
+        const x = child.userData.x as number;
+        const depth = child.userData.depth as number;
+        child.position.set(x, Y(t.y(x) + depth), 1);
+      }
+    }
   }
 
   private syncTerrain(state: GameState): void {
@@ -1143,6 +1291,7 @@ export class Renderer {
       // hide a prop a tank is driving into so it never stands through the tank
       prop.visible = !state.tanks.some((tk) => tk.alive && Math.abs(tk.x - prop.position.x) < 48);
     }
+    this.updateDetail(state);
   }
 
   private buildBridgesLava(): void {
@@ -1399,8 +1548,8 @@ export class Renderer {
     let targetScale = minScale;
     let tx = cur.x;
     let focusY = cur.y;
-    // Ground line near 48% of the screen so the battlefield fills the free area.
-    let ty = cur.y + (this.cssH / minScale) * 0.04;
+    // Ground line high enough that the battlefield (not sky) fills the free area.
+    let ty = cur.y + (this.cssH / minScale) * 0.09;
 
     if (state.turn !== this.lastTurn) {
       this.lastTurn = state.turn;
@@ -1417,7 +1566,7 @@ export class Renderer {
       targetScale = Math.max(minScale * 0.72, Math.min(this.cssW / span, minScale * 1.4));
       tx = (cur.x + foe.x) / 2;
       focusY = (cur.y + foe.y) / 2;
-      ty = focusY + (this.cssH / targetScale) * 0.02;
+      ty = focusY + (this.cssH / targetScale) * 0.05;
     } else if (state.phase === 'aim') {
       targetScale = minScale * 1.12; // larger tank while aiming
       if (foe) {
@@ -1429,7 +1578,7 @@ export class Renderer {
           focusY = (cur.y + foe.y) / 2;
         }
       }
-      ty = focusY + (this.cssH / targetScale) * 0.04;
+      ty = focusY + (this.cssH / targetScale) * 0.09;
     }
 
     const flying = state.phase === 'flying';
@@ -1468,6 +1617,8 @@ export class Renderer {
     const shakeY = this.shake ? (Math.random() - 0.5) * this.shake * 1.1 : 0;
     this.camera.position.set(this.fx + shakeX, Y(this.fy) + shakeY, dist);
     this.camera.lookAt(this.fx + shakeX, Y(this.fy) + shakeY, 0);
+    // fit the shadow camera to the visible area so it stays crisp
+    this.key.position.set(this.fx + 240, 340, 460);
     this.key.target.position.set(this.fx, Y(this.fy), 0);
     this.flashMesh.position.set(this.fx, Y(this.fy), dist - 10);
   }

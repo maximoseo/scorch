@@ -34,3 +34,6 @@ ota-out/
 .cache/
 *.tsbuildinfo
 npm-debug.log*
+.balance-tmp/
+scripts/__pycache__/
+__pycache__/

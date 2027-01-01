@@ -3,7 +3,7 @@ package com.maximoseo.scorch;
 import android.webkit.JavascriptInterface;
 
 /**
- * The `window.TennisNative` object the web app already expects (src/platform/updater.ts).
+ * The `window.ScorchNative` object the web app already expects (src/platform/updater.ts).
  *
  * This is deliberately a plain @JavascriptInterface rather than a Capacitor plugin:
  * updater.ts calls getVersionCode()/getVersionName()/getSignerSha256() synchronously and

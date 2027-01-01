@@ -1,19 +1,8 @@
 // Playtest harness for Scorch: drives real UI gestures and verifies the core loop.
-// Usage: node scripts/playtest.mjs [baseUrl]
-import { createRequire } from 'node:module';
-import { mkdirSync } from 'node:fs';
-
-const require = createRequire(import.meta.url);
-const playwrightPath =
-  process.env.PLAYWRIGHT_PATH || '/home/gti/Projects/party-night/node_modules/playwright';
-const { chromium } = require(playwrightPath);
-
-const base = process.argv[2] || 'http://127.0.0.1:4178/';
-const outDir = process.env.OUT_DIR || '/home/gti/.cache/scratch/scorch-shots';
-mkdirSync(outDir, { recursive: true });
-
+// Usage: node scripts/playtest.mjs [baseUrl] [outputDirectory]
+import { launch, base, AFTER as outDir } from './browser.mjs';
 const errors = [];
-const browser = await chromium.launch({ headless: true, args: ['--no-sandbox'] });
+const browser = await launch();
 
 async function open(viewport, name, mobile = true) {
   const context = await browser.newContext({ viewport, deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile });
@@ -23,9 +12,7 @@ async function open(viewport, name, mobile = true) {
     if (m.type() === 'error') errors.push(`${name} console: ${m.text()}`);
   });
   await page.goto(base, { waitUntil: 'networkidle' });
-  // First launch shows the "What's new" sheet — dismiss it like a player would.
-  const wn = page.locator('.overlay [data-action="close-overlay"]');
-  if (await wn.count()) await wn.first().click();
+  if (await page.locator('.overlay').count()) throw Error('Unexpected overlay on first launch');
   return { context, page };
 }
 
@@ -46,7 +33,7 @@ const phone = await open({ width: 390, height: 844 }, 'phone');
   await page.waitForSelector('.weapon-grid');
   await page.waitForTimeout(250);
   await page.screenshot({ path: `${outDir}/04-weapons-phone.png` });
-  await page.click('.overlay [data-action="close-overlay"]');
+  await page.locator('.overlay [data-action="close-overlay"]').first().click();
 
   // Fire and let the shell land + AI take its turn.
   const turnBefore = await page.locator('.turn-pill').innerText();
@@ -110,7 +97,7 @@ const desktop = await open({ width: 1440, height: 900 }, 'desktop', false);
   await page.click('[data-action="howto"]');
   await page.waitForTimeout(250);
   await page.screenshot({ path: `${outDir}/11-howto-en-desktop.png` });
-  await page.click('.overlay [data-action="close-overlay"]');
+  await page.locator('.overlay [data-action="close-overlay"]').first().click();
   await page.click('[data-action="settings"]');
   await page.waitForTimeout(250);
   await page.screenshot({ path: `${outDir}/12-settings-en-desktop.png` });

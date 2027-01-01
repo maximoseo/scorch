@@ -6,68 +6,65 @@ import {
   CAMPAIGN_STAGES,
   createBattle,
   currentTank,
+  deserializeBattle,
   fireWeapon,
+  serializeBattle,
   update,
   type Difficulty,
   type GameEvent,
   type GameState,
   type Mode,
+  type SavedBattle,
   type Tank,
+  type WindStrength,
 } from './sim/game';
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from './sim/weapons';
+import { TANK_CLASSES, TANK_CLASS_ORDER, classUnlocked, PAINTS, CALLSIGNS_EN, CALLSIGNS_HE, type TankClassId } from './sim/tanks';
+import { ARENAS, ARENA_ORDER, type ArenaId } from './sim/arenas';
+import { migrateCampaignSave, stageStars, resetCampaignProgress, type CampaignSave } from './sim/save';
+import { backAction, quickRoster, repeatOptions, tutorialAdvance, SingleTimer, type OverlayKind } from './platform/uiLogic';
 import { APP_VERSION, WHATS_NEW } from './version';
 import { checkForUpdate, nativeBridge, type VersionManifest } from './platform/updater';
-
+import { escapeHtml, pickUpdateNotes, canPresentUpdate } from './platform/updateFormat';
 
 interface Settings {
   lang: Lang;
   sound: boolean;
   haptics: boolean;
   guide: boolean;
+  reduce?: boolean;
+  musicVol?: number;
+  sfxVol?: number;
 }
 
-interface CampaignSave {
-  stage: number;
-  scrap: number;
-  ammo: Record<string, number>;
-  done: boolean;
-  wins: number;
-}
+const DEFAULT_SETTINGS: Settings = { lang: 'he', sound: true, haptics: true, guide: true, musicVol: 0.7, sfxVol: 0.9 };
 
-interface PendingResult {
-  won: boolean;
-  titleKey: string;
-  titleClass: string;
-  subText: string;
-  reward: number | null;
-  stats: Tank;
-  campaignDone?: boolean;
-}
-
-type Screen = 'menu' | 'campaign' | 'shop' | 'battle';
-
-const DEFAULT_SETTINGS: Settings = { lang: 'he', sound: true, haptics: true, guide: true };
-const DEFAULT_CAMPAIGN: CampaignSave = {
-  stage: 1,
-  scrap: 0,
-  ammo: { missile: 3, roller: 2, digger: 2, shield: 1 },
-  done: false,
-  wins: 0,
-};
-
-function loadJson<T>(key: string, fallback: T): T {
+function loadSettings(): Settings {
+  const result = { ...DEFAULT_SETTINGS };
   try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    return { ...fallback, ...(JSON.parse(raw) as object) } as T;
+    const raw = JSON.parse(localStorage.getItem('scorch.settings') ?? '{}');
+    if (raw?.lang === 'en' || raw?.lang === 'he') result.lang = raw.lang;
+    for (const key of ['sound', 'haptics', 'guide', 'reduce'] as const) {
+      if (typeof raw?.[key] === 'boolean') result[key] = raw[key];
+    }
+    for (const key of ['musicVol', 'sfxVol'] as const) {
+      if (Number.isFinite(raw?.[key])) result[key] = Math.min(1, Math.max(0, raw[key]));
+    }
+  } catch { /* blocked storage or malformed settings */ }
+  return result;
+}
+
+const settings = loadSettings();
+let campaign: CampaignSave = loadCampaign();
+
+function loadCampaign(): CampaignSave {
+  try {
+    const raw = localStorage.getItem('scorch.campaign');
+    return migrateCampaignSave(raw ? JSON.parse(raw) : null);
   } catch {
-    return fallback;
+    return migrateCampaignSave(null);
   }
 }
-
-let settings: Settings = loadJson('scorch.settings', DEFAULT_SETTINGS);
-let campaign: CampaignSave = loadJson('scorch.campaign', DEFAULT_CAMPAIGN);
-if (!campaign.ammo) campaign.ammo = { ...DEFAULT_CAMPAIGN.ammo };
 
 function saveSettings(): void {
   try {
@@ -87,20 +84,34 @@ function saveCampaign(): void {
 const app = document.getElementById('app') as HTMLDivElement;
 const synth = new Synth();
 synth.enabled = settings.sound;
+synth.setVolumes(settings.musicVol ?? 0.7, settings.sfxVol ?? 0.9);
 
 function t(key: string, vars?: Record<string, string | number>): string {
   return translate(settings.lang, key, vars);
 }
-
 function applyLang(): void {
   document.documentElement.lang = settings.lang;
   document.documentElement.dir = settings.lang === 'he' ? 'rtl' : 'ltr';
 }
 
-let screen: Screen = 'menu';
+/** Localised commander name for a tank (Hebrew names in the Hebrew game). */
+function nameFor(tk: Tank): string {
+  if (state?.mode === 'hotseat') return settings.lang === 'he' ? `שחקן ${tk.id + 1}` : `P${tk.id + 1}`;
+  if (!tk.human && tk.team === 0) return t('battle.ally');
+  const idx = CALLSIGNS_EN.indexOf(tk.callsign);
+  if (settings.lang === 'he' && idx >= 0) return CALLSIGNS_HE[idx]!;
+  return tk.callsign;
+}
+
+let screen: 'menu' | 'campaign' | 'shop' | 'battle' = 'menu';
 let menuPanel: 'main' | 'quick' = 'main';
 let quickMode: 'duel' | 'rumble' = 'duel';
 let quickDiff: Difficulty = 'normal';
+let quickTanks = 4;
+let quickArena: ArenaId = 'desert';
+let quickWind: WindStrength = 'normal';
+let quickTeams = false;
+let hotseatPlayers = 2;
 
 let state: GameState | null = null;
 let renderer: Renderer | null = null;
@@ -111,10 +122,19 @@ let lastTurnKey = '';
 let activeMode: Mode = 'duel';
 let activeStage = 4;
 let activeAmmo: Partial<Record<WeaponId, number>> | undefined;
-let pendingResult: PendingResult | null = null;
 let overlayEl: HTMLDivElement | null = null;
+let overlayKind: OverlayKind = 'none';
 let pendingUpdate: VersionManifest | null = null;
+let pendingWebVersion: string | null = null;
+const updateTimer = new SingleTimer((fn, ms) => window.setTimeout(fn, ms), (id) => window.clearTimeout(id));
+const webTimer = new SingleTimer((fn, ms) => window.setTimeout(fn, ms), (id) => window.clearTimeout(id));
+const tutorialTimer = new SingleTimer((fn, ms) => window.setTimeout(fn, ms), (id) => window.clearTimeout(id));
 let toastTimer: number | null = null;
+let slidersOpen = false;
+let tutorialStep = -1;
+let tutorialBattle = false;
+let tutorialDrove = false;
+let tutorialAimed = false;
 
 function overlayRoot(): HTMLDivElement {
   if (!overlayEl || !overlayEl.isConnected) {
@@ -124,9 +144,12 @@ function overlayRoot(): HTMLDivElement {
   }
   return overlayEl;
 }
-
 function closeOverlay(): void {
   if (overlayEl) overlayEl.innerHTML = '';
+  overlayKind = 'none';
+}
+function overlayOpen(): boolean {
+  return !!(overlayEl && overlayEl.isConnected && overlayEl.innerHTML.trim().length > 0);
 }
 
 /* ------------------------------------------------------------------ icons */
@@ -135,6 +158,10 @@ const ICON_PAUSE = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="tr
 const ICON_SOUND_ON = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" stroke="none"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12"/></svg>`;
 const ICON_SOUND_OFF = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" stroke="none"/><path d="M16 9l5 6M21 9l-5 6"/></svg>`;
 const ICON_WIND = `<svg viewBox="0 0 34 14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h26M23 2l6 5-6 5"/></svg>`;
+const ICON_LEFT = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M15 5l-7 7 7 7z"/></svg>`;
+const ICON_RIGHT = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M9 5l7 7-7 7z"/></svg>`;
+const ICON_FLIP = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h13l-3-3M20 16H7l3 3"/></svg>`;
+const ICON_SLIDERS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 8h10M18 8h2M4 16h2M10 16h10"/><circle cx="16" cy="8" r="2.4" fill="currentColor"/><circle cx="8" cy="16" r="2.4" fill="currentColor"/></svg>`;
 
 const LOGO_SVG = `<svg viewBox="0 0 220 150" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <defs>
@@ -142,17 +169,11 @@ const LOGO_SVG = `<svg viewBox="0 0 220 150" xmlns="http://www.w3.org/2000/svg" 
     <linearGradient id="lgGround" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3a2130"/><stop offset="1" stop-color="#0d0914"/></linearGradient>
   </defs>
   <circle cx="134" cy="78" r="46" fill="url(#lgSun)" opacity="0.95"/>
-  <circle cx="134" cy="78" r="58" fill="none" stroke="rgba(255,190,120,0.28)" stroke-width="1.5" stroke-dasharray="3 8"/>
   <path d="M0 118 Q36 96 70 108 T140 98 T220 112 V150 H0 Z" fill="url(#lgGround)"/>
   <path d="M48 104 Q74 44 112 46" fill="none" stroke="#ffd166" stroke-width="3.4" stroke-linecap="round" stroke-dasharray="1 10"/>
-  <g fill="#0c0a12">
-    <rect x="34" y="112" width="66" height="15" rx="7"/>
-    <path d="M43 112 L50 94 H78 L89 112 Z"/>
-    <circle cx="64" cy="91" r="11"/>
-  </g>
+  <g fill="#0c0a12"><rect x="34" y="112" width="66" height="15" rx="7"/><path d="M43 112 L50 94 H78 L89 112 Z"/><circle cx="64" cy="91" r="11"/></g>
   <rect x="72" y="79" width="44" height="7.5" rx="3.6" fill="#f3e8d8" transform="rotate(-30 72 79)"/>
   <circle cx="64" cy="91" r="12" fill="none" stroke="#4be0c0" stroke-width="3.4"/>
-  <circle cx="64" cy="91" r="17" fill="none" stroke="rgba(75,224,192,0.28)" stroke-width="2"/>
 </svg>`;
 
 function weaponIcon(id: WeaponId): string {
@@ -162,13 +183,13 @@ function weaponIcon(id: WeaponId): string {
     case 'baby':
     case 'missile':
     case 'heavy':
-      return wrap(`<circle cx="15" cy="9" r="3" fill="currentColor" stroke="none"/><path d="M9 15l-5 5M12 12L7 17"/><path d="M14 14l5-5" opacity="0.5"/>`);
+      return wrap(`<circle cx="15" cy="9" r="3" fill="currentColor" stroke="none"/><path d="M9 15l-5 5M12 12L7 17"/>`);
     case 'napalm':
       return wrap(`<path d="M12 3c2 4 5 5 5 9a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3 0-6 1-8z" fill="currentColor" stroke="none"/>`);
     case 'funky':
-      return wrap(`<circle cx="7" cy="8" r="2.2" fill="currentColor"/><circle cx="16" cy="6" r="2" fill="currentColor"/><circle cx="13" cy="15" r="2.4" fill="currentColor"/><circle cx="5" cy="16" r="1.6" fill="currentColor"/><circle cx="19" cy="15" r="1.6" fill="currentColor"/>`);
+      return wrap(`<circle cx="7" cy="8" r="2.2" fill="currentColor"/><circle cx="16" cy="6" r="2" fill="currentColor"/><circle cx="13" cy="15" r="2.4" fill="currentColor"/><circle cx="5" cy="16" r="1.6" fill="currentColor"/>`);
     case 'mirv':
-      return wrap(`<path d="M12 21V9M12 9l-5-5M12 9l5-5"/><circle cx="7" cy="4" r="1.6" fill="currentColor"/><circle cx="17" cy="4" r="1.6" fill="currentColor"/><circle cx="12" cy="4" r="1.6" fill="currentColor"/>`);
+      return wrap(`<path d="M12 21V9M12 9l-5-5M12 9l5-5"/><circle cx="7" cy="4" r="1.6" fill="currentColor"/><circle cx="17" cy="4" r="1.6" fill="currentColor"/>`);
     case 'babyNuke':
     case 'nuke':
       return wrap(`<circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 3v5M12 16v5M3 12h5M16 12h5M5.6 5.6l3.2 3.2M15.2 15.2l3.2 3.2M18.4 5.6l-3.2 3.2M8.8 15.2l-3.2 3.2"/>`);
@@ -178,44 +199,56 @@ function weaponIcon(id: WeaponId): string {
       return wrap(`<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 4v5M12 15v5M4 12h5M15 12h5"/>`);
     case 'shield':
       return wrap(`<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/>`);
+    case 'bouncer':
+      return wrap(`<path d="M4 18c3-8 6-8 8 0M12 18c2-6 4-6 8 0"/><circle cx="6" cy="7" r="2.4" fill="currentColor" stroke="none"/>`);
+    case 'drill':
+      return wrap(`<path d="M8 3h8M12 3v8M9 11l3 10 3-10"/>`);
+    case 'dirt':
+      return wrap(`<path d="M3 19c3-7 6-10 9-10s6 3 9 10z" fill="currentColor" stroke="none"/><path d="M12 3v4M9 5l3 2 3-2"/>`);
+    case 'airstrike':
+      return wrap(`<path d="M3 8l18-3-6 6-3 8-2-6z" fill="currentColor" stroke="none"/>`);
+    case 'emp':
+      return wrap(`<circle cx="12" cy="12" r="3"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3"/>`);
+    case 'homing':
+      return wrap(`<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>`);
   }
 }
 
-/* -------------------------------------------------------------- menu render */
+/* --------------------------------------------------------------- menu */
 
 function menuHTML(): string {
   const langBtn = settings.lang === 'he' ? 'EN' : 'עב';
   const soundIcon = settings.sound ? ICON_SOUND_ON : ICON_SOUND_OFF;
-  const titleSub = settings.lang === 'he' ? 'טַנְקִים עַל קַו הָאֹפֶק' : 'TANKS AT DUSK';
+  const titleSub = settings.lang === 'he' ? 'טנקים על קו האופק' : 'TANKS AT DUSK';
   const campaignLabel = campaign.done
     ? t('menu.campaignDone')
     : campaign.stage > 1
       ? t('menu.resumeCampaign', { stage: campaign.stage })
       : t('menu.campaign');
+  let hasSaved = false;
+  try { hasSaved = !!localStorage.getItem('scorch.battle'); } catch { /* storage blocked */ }
 
   const quickPanel = `
     <div class="panel menu-sheet">
-      <div class="sheet-head">
-        <h2>${t('mode.title')}</h2>
-        <button class="btn btn-ghost btn-sm" data-action="menu-main">${t('menu.back')}</button>
-      </div>
+      <div class="sheet-head"><h2>${t('mode.title')}</h2><button class="btn btn-ghost btn-sm" data-action="menu-main">${t('menu.back')}</button></div>
       <div class="mode-grid">
-        <button class="mode-card ${quickMode === 'duel' ? 'active' : ''}" data-action="pick-mode" data-mode="duel">
-          <strong>${t('mode.duel')}</strong><span>${t('mode.duel.desc')}</span>
-        </button>
-        <button class="mode-card ${quickMode === 'rumble' ? 'active' : ''}" data-action="pick-mode" data-mode="rumble">
-          <strong>${t('mode.rumble')}</strong><span>${t('mode.rumble.desc')}</span>
-        </button>
+        <button class="mode-card ${quickMode === 'duel' ? 'active' : ''}" data-action="pick-mode" data-mode="duel"><strong>${t('mode.duel')}</strong><span>${t('mode.duel.desc')}</span></button>
+        <button class="mode-card ${quickMode === 'rumble' ? 'active' : ''}" data-action="pick-mode" data-mode="rumble"><strong>${t('mode.rumble')}</strong><span>${t('mode.rumble.desc')}</span></button>
       </div>
       <div class="field-label">${t('mode.difficulty')}</div>
-      <div class="chips">
-        ${(['easy', 'normal', 'hard', 'insane'] as Difficulty[])
-          .map(
-            (d) =>
-              `<button class="chip ${quickDiff === d ? 'active' : ''}" data-action="pick-diff" data-diff="${d}">${t(`diff.${d}`)}</button>`,
-          )
-          .join('')}
-      </div>
+      <div class="chips">${(['easy', 'normal', 'hard', 'insane'] as Difficulty[]).map((d) => `<button class="chip ${quickDiff === d ? 'active' : ''}" data-action="pick-diff" data-diff="${d}">${t(`diff.${d}`)}</button>`).join('')}</div>
+      ${quickMode === 'rumble' ? `
+        <div class="field-label">${t('mode.tanks')}</div>
+        <div class="chips">${[2, 3, 4].map((n) => `<button class="chip ${quickTanks === n ? 'active' : ''}" data-action="pick-tanks" data-n="${n}">${n}</button>`).join('')}</div>
+        <div class="field-label">${t('mode.teams')}</div>
+        <div class="chips">
+          <button class="chip ${!quickTeams ? 'active' : ''}" data-action="pick-teams" data-v="0">${t('mode.ffa')}</button>
+          <button class="chip ${quickTeams ? 'active' : ''}" data-action="pick-teams" data-v="1" ${quickTanks < 4 ? 'disabled' : ''}>${t('mode.team2v2')}</button>
+        </div>` : ''}
+      <div class="field-label">${t('mode.arena')}</div>
+      <div class="chips">${ARENA_ORDER.map((a) => `<button class="chip ${quickArena === a ? 'active' : ''}" data-action="pick-arena" data-a="${a}">${settings.lang === 'he' ? ARENAS[a].he : ARENAS[a].en}</button>`).join('')}</div>
+      <div class="field-label">${t('mode.wind')}</div>
+      <div class="chips">${(['calm', 'normal', 'storm'] as WindStrength[]).map((w) => `<button class="chip ${quickWind === w ? 'active' : ''}" data-action="pick-wind" data-w="${w}">${t(`wind.${w}`)}</button>`).join('')}</div>
       <div style="height:14px"></div>
       <button class="btn btn-hot btn-block" data-action="start-quick">${t('menu.start')}</button>
     </div>`;
@@ -224,8 +257,11 @@ function menuHTML(): string {
     <div class="menu-actions">
       <button class="btn btn-hot btn-block" data-action="open-quick">${t('menu.quick')}</button>
       <button class="btn btn-primary btn-block" data-action="open-campaign">${campaignLabel}</button>
-      <button class="btn btn-ghost btn-block" data-action="start-hotseat">${t('menu.hotseat')}</button>
+      <button class="btn btn-ghost btn-block" data-action="open-hotseat">${t('menu.hotseat')}</button>
+      ${hasSaved ? `<button class="btn btn-ghost btn-block" data-action="continue-battle">${t('menu.continueBattle')}</button>` : ''}
+      <button class="btn btn-ghost btn-block" data-action="open-tanks">${t('menu.tanks')}</button>
       <div class="menu-secondary">
+        <button class="btn btn-ghost" data-action="tutorial-start">${t('tutorial.start')}</button>
         <button class="btn btn-ghost" data-action="howto">${t('menu.howto')}</button>
         <button class="btn btn-ghost" data-action="settings">${t('menu.settings')}</button>
       </div>
@@ -244,7 +280,7 @@ function menuHTML(): string {
       <div class="title-he">${titleSub}</div>
       <p class="tagline">${t('app.tagline')}</p>
       ${menuPanel === 'quick' ? quickPanel : mainPanel}
-      <div class="menu-foot">v${APP_VERSION} · GTI</div>
+      <div class="menu-foot">${t('menu.foot', { v: APP_VERSION })} · ${t('menu.wins', { n: campaign.wins })}</div>
     </div>
   </div>`;
 }
@@ -256,41 +292,38 @@ function renderMenu(): void {
   app.innerHTML = menuHTML();
 }
 
-/* --------------------------------------------------------- campaign / shop */
+/* ---------------------------------------------------- campaign / shop */
+
+function goalText(st: (typeof CAMPAIGN_STAGES)[number]): string {
+  if (st.goal === 'turns') return t('goal.turns', { n: st.turnLimit ?? 0 });
+  return t(`goal.${st.goal}`);
+}
 
 function renderCampaign(): void {
   clearBattle();
   screen = 'campaign';
   app.dataset.screen = 'campaign';
-  const scraps = t('campaign.scrap');
   const stages = CAMPAIGN_STAGES.map((st) => {
     const status = campaign.done || st.id < campaign.stage ? 'done' : st.id === campaign.stage ? 'current' : 'locked';
     const name = settings.lang === 'he' ? st.he : st.en;
-    const info = `${t(`diff.${st.difficulty}`)} · ${st.enemies === 1 ? (settings.lang === 'he' ? 'טנק אחד' : '1 tank') : settings.lang === 'he' ? `${st.enemies} טנקים` : `${st.enemies} tanks`} · ${t('campaign.reward', { n: st.reward })}`;
+    const stars = campaign.stars[st.id] ?? 0;
+    const starRow = status === 'done' ? `<span class="stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</span>` : '';
+    const arena = settings.lang === 'he' ? ARENAS[st.arena].he : ARENAS[st.arena].en;
     return `
       <div class="stage-card ${status}">
         <div class="stage-num">${status === 'done' ? '✓' : st.id}</div>
         <div class="stage-info">
-          <strong>${t('campaign.stage', { n: st.id })} · ${name}</strong>
-          <small>${info}</small>
-          ${status === 'done' ? `<span class="tick">${t('common.win')}</span>` : ''}
+          <strong>${name} ${st.boss ? `<span class="boss-badge">${t('campaign.boss')}</span>` : ''}</strong>
+          <small><span class="arena-dot" style="background:${ARENAS[st.arena].strata[0]}"></span>${arena} · ${goalText(st)}</small>
+          <small>${t(`diff.${st.difficulty}`)} · ${t('campaign.reward', { n: st.reward })}</small>
+          ${starRow}
         </div>
-        ${
-          status === 'current' && !campaign.done
-            ? `<button class="btn btn-hot btn-sm" data-action="camp-play">${t('campaign.play')}</button>`
-            : status === 'locked'
-              ? `<span class="pill">${t('campaign.locked')}</span>`
-              : ''
-        }
+        ${status === 'current' && !campaign.done ? `<button class="btn btn-hot btn-sm" data-action="camp-play" data-stage="${st.id}">${t('campaign.play')}</button>` : status === 'locked' ? `<span class="pill">${t('campaign.locked')}</span>` : ''}
       </div>`;
   }).join('');
 
   const body = campaign.done
-    ? `<div class="panel" style="text-align:center">
-         <h2>${t('campaign.done')}</h2>
-         <p class="panel-sub">${t('campaign.doneBody')}</p>
-         <button class="btn btn-primary btn-block" data-action="camp-restart">${t('campaign.restart')}</button>
-       </div>`
+    ? `<div class="panel" style="text-align:center"><h2>${t('campaign.done')}</h2><p class="panel-sub">${t('campaign.doneBody')}</p><button class="btn btn-primary btn-block" data-action="camp-restart">${t('campaign.restart')}</button></div>`
     : `<div class="stage-list">${stages}</div>`;
 
   app.innerHTML = `
@@ -298,17 +331,10 @@ function renderCampaign(): void {
       <div class="page-head">
         <button class="icon-btn" data-action="menu-main" aria-label="back">‹</button>
         <h2>${t('campaign.title')}</h2>
-        <span class="pill amber">${scraps}: <span class="scrap-chip">${campaign.scrap}</span></span>
+        <span class="pill amber">${t('campaign.scrap')}: <bdi dir="ltr">${campaign.scrap}</bdi></span>
       </div>
       ${body}
-      ${
-        campaign.done
-          ? ''
-          : `<div class="menu-secondary">
-               <button class="btn btn-primary" data-action="camp-play">${t('campaign.play')}</button>
-               <button class="btn btn-ghost" data-action="camp-shop">${t('campaign.shop')}</button>
-             </div>`
-      }
+      ${campaign.done ? '' : `<div class="menu-secondary"><button class="btn btn-primary" data-action="camp-play">${t('campaign.play')}</button><button class="btn btn-ghost" data-action="camp-shop">${t('campaign.shop')}</button></div>`}
     </div>`;
 }
 
@@ -317,622 +343,747 @@ function renderShop(): void {
   screen = 'shop';
   app.dataset.screen = 'shop';
   const stage = campaign.done ? CAMPAIGN_STAGES.length : campaign.stage;
-  const items = WEAPON_ORDER.filter((w) => w !== 'baby')
-    .map((w) => {
-      const def = WEAPONS[w];
-      const locked = def.unlock > stage;
-      const owned = campaign.ammo[w] ?? 0;
-      const name = settings.lang === 'he' ? def.he : def.en;
-      const desc = settings.lang === 'he' ? def.descHe : def.descEn;
-      return `
-        <div class="shop-item" style="opacity:${locked ? 0.45 : 1}">
-          <span class="weapon-dot" style="--wc:${def.color}">${weaponIcon(w)}</span>
-          <div class="shop-info">
-            <strong>${name}</strong>
-            <small>${locked ? t('shop.unlockAt', { n: def.unlock }) : desc}</small>
-          </div>
-          ${
-            locked
-              ? `<span class="pill">${t('campaign.locked')}</span>`
-              : `<div class="shop-buy">
-                   <button class="btn btn-primary" data-action="shop-buy" data-weapon="${w}" ${campaign.scrap < def.cost ? 'disabled' : ''}>${t('shop.buy')} · ${def.cost}</button>
-                   <small>${t('shop.have', { n: owned })}</small>
-                 </div>`
-          }
-        </div>`;
-    })
-    .join('');
-
+  const items = WEAPON_ORDER.filter((w) => w !== 'baby').map((w) => {
+    const def = WEAPONS[w];
+    const locked = def.unlock > stage;
+    const owned = campaign.ammo[w] ?? 0;
+    const name = settings.lang === 'he' ? def.he : def.en;
+    const desc = settings.lang === 'he' ? def.descHe : def.descEn;
+    return `
+      <div class="shop-item" style="opacity:${locked ? 0.45 : 1}">
+        <span class="weapon-dot" style="--wc:${def.color}">${weaponIcon(w)}</span>
+        <div class="shop-info"><strong>${name}</strong><small>${locked ? t('shop.unlockAt', { n: def.unlock }) : desc}</small></div>
+        ${locked ? `<span class="pill">${t('campaign.locked')}</span>` : `<div class="shop-buy"><button class="btn btn-primary btn-sm" data-action="shop-buy" data-weapon="${w}" ${campaign.scrap < def.cost ? 'disabled' : ''}>${t('shop.buy')} · ${def.cost}</button><small>${t('shop.have', { n: owned })}</small></div>`}
+      </div>`;
+  }).join('');
   app.innerHTML = `
     <div class="page">
-      <div class="page-head">
-        <button class="icon-btn" data-action="camp-shop-back" aria-label="back">‹</button>
-        <h2>${t('shop.title')}</h2>
-        <span class="pill amber"><span class="scrap-chip">${campaign.scrap}</span></span>
-      </div>
-      <div class="panel-sub">${t('shop.scrap', { n: campaign.scrap })}</div>
+      <div class="page-head"><button class="icon-btn" data-action="camp-shop-back" aria-label="back">‹</button><h2>${t('shop.title')}</h2><span class="pill amber"><bdi dir="ltr">${campaign.scrap}</bdi></span></div>
       <div class="shop-list">${items}</div>
-      <div style="height:4px"></div>
       <button class="btn btn-hot btn-block" data-action="camp-play">${t('campaign.play')}</button>
     </div>`;
 }
 
-/* --------------------------------------------------------------- battle UI */
+function showTanks(): void {
+  const cards = TANK_CLASS_ORDER.map((c) => {
+    const def = TANK_CLASSES[c];
+    const unlocked = classUnlocked(c, campaign.wins);
+    const selected = campaign.tankClass === c;
+    const name = settings.lang === 'he' ? def.he : def.en;
+    const desc = settings.lang === 'he' ? def.descHe : def.descEn;
+    return `
+      <button class="tank-card ${selected ? 'active' : ''}" data-action="pick-class" data-c="${c}" ${unlocked ? '' : 'disabled'}>
+        <strong>${name}</strong>
+        <small>${unlocked ? desc : t('tank.locked', { n: def.unlockWins })}</small>
+        <span class="tank-stats">${t('tank.stats', { hp: def.maxHp, armor: def.armor, fuel: def.fuel, dmg: def.damageMul })}</span>
+        ${selected ? `<span class="pill teal">${t('tank.selected')}</span>` : ''}
+      </button>`;
+  }).join('');
+  const paints = PAINTS.map((p) => `<button class="paint-dot ${campaign.paint === p.hex ? 'active' : ''}" style="--pc:${p.hex}" data-action="pick-paint" data-p="${p.hex}" aria-label="${settings.lang === 'he' ? p.he : p.en}"></button>`).join('');
+  showOverlay('tanks', `
+    <div class="panel">
+      <div class="sheet-head"><h2>${t('tank.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('common.close')}</button></div>
+      <div class="tank-grid">${cards}</div>
+      <div class="field-label">${t('tank.paint')}</div>
+      <div class="paint-row">${paints}</div>
+    </div>`, true);
+}
+
+/* --------------------------------------------------------------- battle */
 
 interface BattleRefs {
-  angle: HTMLInputElement;
-  power: HTMLInputElement;
   angleVal: HTMLElement;
   powerVal: HTMLElement;
   fire: HTMLButtonElement;
   weaponBtn: HTMLButtonElement;
-  facingBtn: HTMLButtonElement;
   turnPill: HTMLElement;
   windChip: HTMLElement;
   strip: HTMLElement;
-  field: HTMLElement;
+  fuelBars: HTMLElement[];
+  sliders: HTMLElement;
+  angle: HTMLInputElement;
+  power: HTMLInputElement;
+  finger: HTMLElement;
+  driveL: HTMLButtonElement;
+  driveR: HTMLButtonElement;
 }
-
 let refs: BattleRefs | null = null;
 
 function clearBattle(): void {
+  synth.setMood('menu');
   if (resizeObs) {
     resizeObs.disconnect();
     resizeObs = null;
   }
+  renderer?.dispose();
   renderer = null;
   refs = null;
   state = null;
   lastTurnKey = '';
   paused = false;
   resultShown = false;
-  pendingResult = null;
+  tutorialBattle = false;
+  tutorialStep = -1;
+  tutorialTimer.cancel();
   closeOverlay();
 }
 
-function startBattle(opts: {
-  mode: Mode;
-  difficulty?: Difficulty;
-  stage?: number;
-  ammo?: Partial<Record<WeaponId, number>>;
-  seed?: number;
-}): void {
-  clearOverlayOnly();
+function startBattle(opts: { mode: Mode; difficulty?: Difficulty; stage?: number; ammo?: Partial<Record<WeaponId, number>>; seed?: number; arena?: ArenaId; wind?: WindStrength; teams?: boolean; enemyCount?: number; hotseatPlayers?: number; tutorial?: boolean }): void {
+  closeOverlay();
+  if (resizeObs) {
+    resizeObs.disconnect();
+    resizeObs = null;
+  }
+  renderer?.dispose();
+  renderer = null;
+  refs = null;
   const seed = opts.seed ?? ((Math.random() * 0xffffffff) >>> 0);
   activeMode = opts.mode;
   activeStage = opts.stage ?? 4;
   activeAmmo = opts.ammo;
-  const st = createBattle({
+  state = createBattle({
     mode: opts.mode,
     difficulty: opts.difficulty,
     stage: activeStage,
     playerAmmo: opts.ammo,
     seed,
+    arena: opts.arena,
+    windStrength: opts.wind,
+    teams: opts.teams,
+    enemyCount: opts.enemyCount,
+    hotseatPlayers: opts.hotseatPlayers,
+    playerClass: campaign.tankClass,
+    playerPaint: campaign.paint,
   });
-  state = st;
   screen = 'battle';
   resultShown = false;
   paused = false;
-  pendingResult = null;
-  activeMode = opts.mode;
+  slidersOpen = false;
+  tutorialDrove = false;
+  tutorialAimed = false;
+  tutorialBattle = !!opts.tutorial;
+  tutorialStep = tutorialBattle ? 0 : -1;
   renderBattle();
-  if (opts.mode === 'campaign') {
-    // campaign difficulty rides on the stage preset
-  }
-}
-
-function clearOverlayOnly(): void {
-  closeOverlay();
-  if (resizeObs) {
-    resizeObs.disconnect();
-    resizeObs = null;
-  }
-  renderer = null;
-  refs = null;
-  state = null;
-  lastTurnKey = '';
+  if (tutorialStep === 0) showTutorialStep();
 }
 
 function renderBattle(): void {
   if (!state) return;
+  synth.setMood('battle');
   app.dataset.screen = 'battle';
   app.innerHTML = `
-    <div class="battle dock-side">
-      <div class="hud">
-        <button class="icon-btn" data-action="battle-pause" aria-label="${t('battle.pause')}">${ICON_PAUSE}</button>
-        <div class="hud-center"></div>
-        <div class="hud-right">
+    <div class="battle">
+      <canvas id="battle-canvas" aria-label="Scorch battlefield"></canvas>
+      <div class="top-stack">
+        <div class="hud">
+          <button class="icon-btn" data-action="battle-pause" aria-label="${t('battle.pause')}">${ICON_PAUSE}</button>
+          <div class="hud-center"><span class="turn-pill"></span><span class="wind-chip" data-wind>${ICON_WIND}<bdi dir="ltr"><b></b></bdi><small>${t('battle.wind')}</small></span></div>
           <button class="icon-btn" data-action="sound-toggle" aria-label="sound"></button>
         </div>
+        <div class="tanks-strip"></div>
+        <div class="drag-hint">${t('battle.dragHint')}</div>
       </div>
-      <div class="tanks-strip"></div>
-      <div class="field"><canvas id="battle-canvas" aria-label="Scorch battlefield"></canvas></div>
-      <div class="dock">
-        <div class="dock-row">
-          <button class="weapon-btn" data-action="weapon-open"></button>
-          <button class="facing-btn" data-action="facing"><b></b><span>${t('battle.facing')}</span></button>
+      <div class="controls">
+        <div class="ctl-aim">
+          <div class="aim-group ctl-angle" role="group" aria-label="${t('battle.angle')}"><span class="lbl">${t('battle.angle')}</span><span class="ico" aria-hidden="true">∠</span><button class="fine-btn" data-action="angle-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="angle"></b></bdi><button class="fine-btn" data-action="angle-plus" aria-label="+1">+</button></div>
+          <div class="aim-group ctl-power" role="group" aria-label="${t('battle.power')}"><span class="lbl">${t('battle.power')}</span><span class="ico" aria-hidden="true">⚡</span><button class="fine-btn" data-action="power-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="power"></b></bdi><button class="fine-btn" data-action="power-plus" aria-label="+1">+</button></div>
+          <button class="fine-btn wide ctl-flip" data-action="facing" aria-label="${t('battle.flip')}">${ICON_FLIP}<span>${t('battle.flip')}</span></button>
+          <button class="fine-btn wide ctl-fine" data-action="toggle-sliders" aria-label="${t('battle.fine')}">${ICON_SLIDERS}<span>${t('battle.fine')}</span></button>
         </div>
-        <div class="dock-row">
-          <div class="slider-card">
-            <div class="slider-head"><span>${t('battle.angle')}</span><b data-val="angle"></b></div>
-            <input type="range" data-input="angle" min="0" max="89" step="1" aria-label="${t('battle.angle')}" />
-          </div>
-          <div class="slider-card">
-            <div class="slider-head"><span>${t('battle.power')}</span><b data-val="power"></b></div>
-            <input type="range" data-input="power" min="10" max="100" step="1" aria-label="${t('battle.power')}" />
-          </div>
+        <div class="drive-wrap ctl-dl">
+          <button class="drive-btn" data-drive="-1" aria-label="${t('battle.drive')}">${ICON_LEFT}</button>
+          <div class="fuel-mini" title="${t('battle.fuel')}"><i></i></div>
         </div>
-        <button class="fire-btn" data-action="fire"><span></span></button>
+        <button class="weapon-btn ctl-weapon" data-action="weapon-open"></button>
+        <div class="drive-wrap ctl-dr">
+          <button class="drive-btn" data-drive="1" aria-label="${t('battle.drive')}">${ICON_RIGHT}</button>
+          <div class="fuel-mini" title="${t('battle.fuel')}"><i></i></div>
+        </div>
+        <button class="fire-btn ctl-fire" data-action="fire"><span></span></button>
       </div>
+      <div class="sliders" hidden>
+        <input type="range" data-input="angle" min="0" max="90" step="1" aria-label="${t('battle.angle')}" />
+        <input type="range" data-input="power" min="10" max="100" step="1" aria-label="${t('battle.power')}" />
+      </div>
+      <div class="finger-label" hidden></div>
+      <div class="foe-indicator" hidden></div>
     </div>`;
 
   const canvas = document.getElementById('battle-canvas') as HTMLCanvasElement;
-  const field = app.querySelector('.field') as HTMLElement;
+  renderer?.dispose();
+  if (resizeObs) {
+    resizeObs.disconnect();
+    resizeObs = null;
+  }
   renderer = new Renderer(canvas);
-  renderer.reset(state.seed);
-  resizeObs = new ResizeObserver(() => {
-    renderer?.resize();
-  });
-  resizeObs.observe(field);
-
-  const hudCenter = app.querySelector('.hud-center') as HTMLElement;
-  hudCenter.innerHTML = `<span class="turn-pill"></span><span class="wind-chip" data-wind>${ICON_WIND}<b></b><small>${t('battle.wind')}</small></span>`;
+  renderer.reset(state.seed, state.arena, state.tanks.map((t) => t.x));
+  (window as unknown as { __scorchRenderer?: Renderer }).__scorchRenderer = renderer;
+  const measureHud = () => {
+    if (!renderer) return;
+    const top = app.querySelector('.top-stack') as HTMLElement | null;
+    const ctl = app.querySelector('.controls') as HTMLElement | null;
+    const topH = top ? top.getBoundingClientRect().bottom : 0;
+    const ctlH = ctl ? window.innerHeight - ctl.getBoundingClientRect().top : 0;
+    const sliders = app.querySelector('.sliders') as HTMLElement;
+    sliders.style.bottom = `${ctlH + 4}px`;
+    document.documentElement.style.setProperty('--hud-top', `${topH + 5}px`);
+    document.documentElement.style.setProperty('--hud-bottom', `${ctlH + 6}px`);
+    renderer.setHudInsets(topH + (tutorialStep >= 0 ? 72 : 0), ctlH + (sliders.hidden ? 0 : sliders.offsetHeight + 4));
+    renderer.resize();
+  };
+  resizeObs = new ResizeObserver(() => measureHud());
+  resizeObs.observe(canvas);
+  resizeObs.observe(overlayRoot());
+  for (const region of app.querySelectorAll('.top-stack, .controls, .sliders')) resizeObs.observe(region);
+  measureHud();
 
   refs = {
-    angle: app.querySelector('[data-input="angle"]') as HTMLInputElement,
-    power: app.querySelector('[data-input="power"]') as HTMLInputElement,
     angleVal: app.querySelector('[data-val="angle"]') as HTMLElement,
     powerVal: app.querySelector('[data-val="power"]') as HTMLElement,
     fire: app.querySelector('.fire-btn') as HTMLButtonElement,
     weaponBtn: app.querySelector('.weapon-btn') as HTMLButtonElement,
-    facingBtn: app.querySelector('.facing-btn') as HTMLButtonElement,
     turnPill: app.querySelector('.turn-pill') as HTMLElement,
     windChip: app.querySelector('[data-wind]') as HTMLElement,
     strip: app.querySelector('.tanks-strip') as HTMLElement,
-    field,
+    fuelBars: Array.from(app.querySelectorAll('.fuel-mini i')) as HTMLElement[],
+    sliders: app.querySelector('.sliders') as HTMLElement,
+    angle: app.querySelector('[data-input="angle"]') as HTMLInputElement,
+    power: app.querySelector('[data-input="power"]') as HTMLInputElement,
+    finger: app.querySelector('.finger-label') as HTMLElement,
+    driveL: app.querySelector('[data-drive="-1"]') as HTMLButtonElement,
+    driveR: app.querySelector('[data-drive="1"]') as HTMLButtonElement,
   };
 
   refs.angle.addEventListener('input', () => {
     if (!canControl() || !state) return;
-    const tank = currentTank(state);
-    tank.angle = Number(refs!.angle.value);
-    sliderVisual(refs!.angle, 0, 89);
-    refs!.angleVal.textContent = `${tank.angle}°`;
+    currentTank(state).angle = Number(refs!.angle.value);
+    aimed();
+    lastTurnKey = '';
+    syncBattleUi(true);
   });
   refs.power.addEventListener('input', () => {
     if (!canControl() || !state) return;
-    const tank = currentTank(state);
-    tank.power = Number(refs!.power.value);
-    sliderVisual(refs!.power, 10, 100);
-    refs!.powerVal.textContent = `${tank.power}`;
+    currentTank(state).power = Number(refs!.power.value);
+    aimed();
+    lastTurnKey = '';
+    syncBattleUi(true);
   });
-  refs.angleVal.textContent = '';
-  refs.powerVal.textContent = '';
+
+  // hold-to-drive buttons
+  for (const [btn, dir] of [[refs.driveL, -1], [refs.driveR, 1]] as Array<[HTMLButtonElement, -1 | 1]>) {
+    const down = (e: Event) => {
+      e.preventDefault();
+      if (!canControl() || !state) return;
+      currentTank(state).driveDir = dir;
+      tutorialDrove = true;
+      synth.drive();
+      advanceTutorial();
+    };
+    const up = () => {
+      if (state && currentTank(state).human) currentTank(state).driveDir = 0;
+    };
+    btn.addEventListener('pointerdown', down);
+    btn.addEventListener('pointerup', up);
+    btn.addEventListener('pointercancel', up);
+    btn.addEventListener('pointerleave', up);
+  }
+
+  setupPointerInput(canvas);
   lastTurnKey = '';
   syncBattleUi(true);
 }
 
-function sliderVisual(el: HTMLInputElement, min: number, max: number): void {
-  const pct = ((Number(el.value) - min) / (max - min)) * 100;
-  el.style.setProperty('--fill', `${Math.max(0, Math.min(100, pct))}%`);
+/* ---------------------------------------------------- pointer input */
+
+function setupPointerInput(canvas: HTMLCanvasElement): void {
+  const pointers = new Map<number, { x: number; y: number }>();
+  let mode: 'aim' | 'pan' | 'pinch' | null = null;
+  let pinchDist = 0;
+  let lastTap = 0;
+  let moved = 0;
+
+  const dist = () => {
+    const [a, b] = [...pointers.values()];
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  };
+
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    moved = 0;
+    if (pointers.size === 2) {
+      mode = 'pinch';
+      pinchDist = dist();
+    } else if (pointers.size === 1) {
+      const now = performance.now();
+      if (now - lastTap < 300) {
+        renderer?.resetView();
+        lastTap = 0;
+      } else {
+        lastTap = now;
+      }
+      mode = canControl() ? 'aim' : 'pan';
+      if (state && state.phase === 'flying') skipCinematic();
+    }
+  });
+
+  canvas.addEventListener('pointermove', (e) => {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const dx = e.clientX - prev.x;
+    const dy = e.clientY - prev.y;
+    moved += Math.abs(dx) + Math.abs(dy);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (mode === 'pinch' && pointers.size === 2) {
+      const d = dist();
+      if (pinchDist > 0) renderer?.zoom(d / pinchDist);
+      pinchDist = d;
+      renderer?.pan(dx * 0.5, dy * 0.5);
+    } else if (mode === 'pan') {
+      renderer?.pan(dx, dy);
+    } else if (mode === 'aim' && canControl() && state && renderer) {
+      const tk = currentTank(state);
+      const w = renderer.screenToWorld(e.clientX, e.clientY);
+      const ddx = w.x - tk.x;
+      const ddy = tk.y - 22 - w.y;
+      tk.facing = ddx >= 0 ? 1 : -1;
+      tk.angle = Math.max(0, Math.min(90, Math.round((Math.atan2(Math.max(0, ddy), Math.abs(ddx)) * 180) / Math.PI)));
+      tk.power = Math.max(10, Math.min(100, Math.round(Math.hypot(ddx, ddy) / 4)));
+      tutorialAimed = true;
+      const f = refs!.finger;
+      f.hidden = false;
+      f.style.left = `${e.clientX}px`;
+      f.style.top = `${e.clientY - 48}px`;
+      f.innerHTML = `<bdi dir="ltr">${tk.angle}° · ${tk.power}</bdi>`;
+      lastTurnKey = '';
+      syncBattleUi(true);
+      advanceTutorial();
+    }
+  });
+
+  const end = (e: PointerEvent) => {
+    pointers.delete(e.pointerId);
+    if (pointers.size === 0) {
+      if (mode === 'aim' && refs) refs.finger.hidden = true;
+      mode = null;
+    } else if (pointers.size === 1) {
+      mode = canControl() ? 'aim' : 'pan';
+      pinchDist = 0;
+    }
+  };
+  canvas.addEventListener('pointerup', end);
+  canvas.addEventListener('pointercancel', end);
+}
+
+/* ---------------------------------------------------- battle UI sync */
+
+function battlePaused(): boolean {
+  return paused || overlayKind === 'update';
 }
 
 function canControl(): boolean {
-  if (!state || !refs || paused || resultShown) return false;
+  if (!state || !refs || battlePaused() || resultShown) return false;
   if (state.phase !== 'aim') return false;
-  return currentTank(state).human;
+  const t = currentTank(state);
+  return t.human && t.alive;
+}
+
+function canFire(): boolean {
+  return canControl() && state !== null && currentTank(state).fallVy === null;
 }
 
 function turnKey(st: GameState): string {
-  return `${st.turn}|${st.phase}|${st.order[st.turnIndex]}|${paused ? 'p' : 'r'}`;
+  return `${st.turn}|${st.phase}|${st.order[st.turnIndex]}|${currentTank(st).fallVy !== null}|${battlePaused() ? 'p' : 'r'}`;
+}
+
+function syncRange(el: HTMLInputElement, value: number): void {
+  if (el.valueAsNumber !== value) el.valueAsNumber = value;
+  const min = Number(el.min);
+  el.style.setProperty('--fill', (100 * (value - min) / (Number(el.max) - min)) + '%');
 }
 
 function syncBattleUi(force = false): void {
   if (!state || !refs) return;
   const st = state;
   const key = turnKey(st);
-  if (!force && key === lastTurnKey) return;
+  if (!force && key === lastTurnKey) {
+    syncFuel();
+    return;
+  }
   lastTurnKey = key;
-
   const tank = currentTank(st);
   const human = tank.human;
   const aim = st.phase === 'aim';
 
-  // Turn pill
   let pillText: string;
   let pillClass = 'turn-pill';
-  if (st.phase === 'over') {
-    pillText = t('result.win');
-  } else if (st.phase === 'flying') {
-    pillText = t('battle.aiming');
+  if (st.phase === 'over') pillText = t(st.winner === 'draw' ? 'result.draw' : st.winner === 'enemy' ? 'result.lose' : 'result.win');
+  else if (st.phase === 'flying') {
+    pillText = t('battle.flying');
     pillClass += human ? '' : ' enemy';
   } else if (st.mode === 'hotseat') {
-    pillText = tank.id === 0 ? t('battle.turn.p1') : t('battle.turn.p2');
+    pillText = t(`battle.turn.p${tank.id + 1}`);
     pillClass += tank.id === 0 ? '' : ' p2';
-  } else if (human) {
-    pillText = t('battle.turn.your');
-  } else {
-    pillText = t('battle.turn.enemy');
+  } else if (human) pillText = t('battle.turn.your');
+  else {
+    pillText = st.mode === 'rumble' || tank.team === 0 ? nameFor(tank) : t('battle.turn.enemy');
     pillClass += ' enemy';
   }
   refs.turnPill.className = pillClass;
-  refs.turnPill.textContent = `${pillText} · ${t('battle.turnN', { n: st.turn })}`;
+  const turnsLeft = st.goal === 'turns' && st.turnLimit !== null ? ` · ${t('battle.turnsLeft', { n: Math.max(0, st.turnLimit - st.playerTurns + 1) })}` : '';
+  refs.turnPill.innerHTML = `${pillText} · <bdi dir="ltr">${t('battle.turnN', { n: st.turn })}</bdi>${turnsLeft}`;
 
-  // Wind chip
   const windVal = refs.windChip.querySelector('b') as HTMLElement;
   const windSvg = refs.windChip.querySelector('svg') as SVGElement;
-  windVal.textContent = `${Math.abs(st.wind).toFixed(1)}`;
+  windVal.textContent = Math.abs(st.wind).toFixed(1);
   windSvg.style.transform = st.wind < 0 ? 'scaleX(-1)' : 'none';
   windSvg.style.opacity = st.wind === 0 ? '0.3' : '1';
 
-  // Sound icon in battle hud
-  const soundBtn = app.querySelector('.hud-right .icon-btn') as HTMLElement | null;
+  const soundBtn = app.querySelector('.hud .icon-btn[data-action="sound-toggle"]') as HTMLElement | null;
   if (soundBtn) soundBtn.innerHTML = settings.sound ? ICON_SOUND_ON : ICON_SOUND_OFF;
 
-  // Controls
-  const editable = aim && human && !paused && !resultShown;
+  const editable = canControl();
+  refs.fire.disabled = refs.weaponBtn.disabled = !canFire();
+  refs.driveL.disabled = !editable || tank.fuel <= 0;
+  refs.driveR.disabled = !editable || tank.fuel <= 0;
   refs.angle.disabled = !editable;
   refs.power.disabled = !editable;
-  refs.facingBtn.disabled = !editable;
-  refs.weaponBtn.disabled = !editable;
-  refs.fire.disabled = !editable;
+  app.querySelectorAll('.fine-btn').forEach((b) => ((b as HTMLButtonElement).disabled = !editable));
 
-  if (document.activeElement !== refs.angle) refs.angle.value = String(tank.angle);
-  if (document.activeElement !== refs.power) refs.power.value = String(tank.power);
-  sliderVisual(refs.angle, 0, 89);
-  sliderVisual(refs.power, 10, 100);
+  syncRange(refs.angle, tank.angle);
+  syncRange(refs.power, tank.power);
   refs.angleVal.textContent = `${tank.angle}°`;
-  refs.powerVal.textContent = `${tank.power}`;
+  refs.powerVal.textContent = String(tank.power);
 
-  // Weapon button
   const wdef = WEAPONS[tank.weapon];
   const wname = settings.lang === 'he' ? wdef.he : wdef.en;
-  const ammoTxt =
-    wdef.ammo === null
-      ? '∞'
-      : tank.weapon === 'shield'
-        ? `${t('weapon.shieldHint')}`
-        : `${tank.ammo[tank.weapon] ?? 0}`;
+  const ammoTxt = wdef.ammo === null ? '∞' : tank.weapon === 'shield' || tank.weapon === 'emp' ? '⚡' : String(tank.ammo[tank.weapon] ?? 0);
   refs.weaponBtn.innerHTML = `
     <span class="weapon-dot" style="--wc:${wdef.color}">${weaponIcon(tank.weapon)}</span>
     <span class="weapon-meta"><strong>${wname}</strong><small>${t('battle.weapon')}</small></span>
-    <span class="weapon-ammo">${ammoTxt}</span>`;
+    <span class="weapon-ammo"><bdi dir="ltr">${ammoTxt}</bdi></span>`;
 
-  const facingB = refs.facingBtn.querySelector('b') as HTMLElement;
-  facingB.textContent = tank.facing === 1 ? '▶' : '◀';
-
-  const fireSpan = refs.fire.querySelector('span') as HTMLElement;
-  fireSpan.textContent = aim && human ? t('battle.fire') : t('battle.aiming');
-
+  refs.fire.querySelector('span')!.textContent = st.phase === 'flying' ? t('battle.inFlight')
+    : aim && !human ? t('battle.aiming') : t('battle.fire');
+  refs.sliders.hidden = !slidersOpen;
+  const hint = app.querySelector('.drag-hint') as HTMLElement | null;
+  if (hint) hint.style.display = st.turn <= 2 && st.phase === 'aim' && tutorialStep < 0 ? '' : 'none';
   renderStrip();
+  syncFuel();
+}
+
+function syncFuel(): void {
+  if (!state || !refs) return;
+  const tank = currentTank(state);
+  const pct = Math.max(0, Math.min(100, (tank.fuel / tank.fuelMax) * 100));
+  const color = tank.emp > 0 ? '#ff6b6b' : pct > 30 ? '#5aa8ff' : '#ffd166';
+  for (const bar of refs.fuelBars) {
+    bar.style.width = `${pct}%`;
+    bar.style.background = color;
+  }
 }
 
 function renderStrip(): void {
   if (!state || !refs) return;
   const st = state;
   const cur = st.order[st.turnIndex]!;
-  refs.strip.innerHTML = st.tanks
-    .map((tk) => {
-      const name =
-        st.mode === 'hotseat'
-          ? tk.id === 0
-            ? t('battle.turn.p1')
-            : t('battle.turn.p2')
-          : tk.human
-            ? `${t('battle.you')} · ${tk.callsign}`
-            : `${t('battle.enemy')} · ${tk.callsign}`;
-      const pct = Math.max(0, (tk.hp / tk.maxHp) * 100);
-      return `<div class="tank-chip ${tk.alive ? '' : 'dead'} ${tk.id === cur && st.phase !== 'over' ? 'current' : ''}">
-        <div class="tc-top"><span>${name}</span><span>${tk.hp}</span></div>
-        <div class="tc-bar"><i style="width:${pct}%;background:${pct > 55 ? '#4be0c0' : pct > 28 ? '#ffd166' : '#ff6b6b'}"></i></div>
-      </div>`;
-    })
-    .join('');
+  const sides = st.mode === 'rumble' && st.teams;
+  const roster = sides ? [...st.tanks].sort((a,b) => a.team - b.team) : st.tanks;
+  refs.strip.innerHTML = roster.map((tk) => {
+    const pct = Math.max(0, (tk.hp / tk.maxHp) * 100);
+    const marker = st.mode === 'rumble' ? ['▲', '●', '■', '◆'][tk.marker] : '';
+    const name = (marker ? marker + ' ' : '') + nameFor(tk);
+    return `<div class="tank-chip ${sides ? (tk.team === 0 ? 'friendly' : 'opposing') : ''} ${tk.alive ? '' : 'dead'} ${tk.id === cur && st.phase !== 'over' ? 'current' : ''}">
+      <div class="tc-top"><span class="tc-name" style="color:${tk.paint}">${name}</span><bdi dir="ltr" class="tc-hp">${tk.hp}</bdi></div>
+      <div class="tc-bar"><i style="width:${pct}%;background:${pct > 55 ? '#4be0c0' : pct > 28 ? '#ffd166' : '#ff6b6b'}"></i></div>
+    </div>`;
+  }).join('');
 }
 
-/* ------------------------------------------------------------- overlays UI */
+/* ------------------------------------------------------------- overlays */
 
-function showOverlay(html: string, center = false): void {
-  overlayRoot().innerHTML = `<div class="overlay ${center ? 'center' : ''}" data-overlay="1">${html}</div>`;
+function showOverlay(kind: Exclude<OverlayKind, 'none'>, html: string, center = false): void {
+  tutorialTimer.cancel();
+  overlayKind = kind;
+  if (kind === 'update' && screen === 'battle' && state) {
+    const tank = currentTank(state);
+    if (tank.human) {
+      tank.driveDir = 0;
+      tank.driveVel = 0;
+    }
+    synth.silenceBattle();
+    saveBattle();
+    syncBattleUi(true);
+  }
+  overlayRoot().innerHTML = `<div class="overlay ${kind === 'tutorial' ? 'coach' : ''} ${center ? 'center' : ''}" data-overlay="1">${html}</div>`;
 }
 
 function showWeapons(): void {
-  if (!state || !canControl()) return;
+  if (!state || !canFire()) return;
   const tank = currentTank(state);
   const cards = WEAPON_ORDER.map((w) => {
     const def = WEAPONS[w];
-    const unlocked = w === 'baby' || (tank.ammo[w] ?? 0) > 0 || (w === 'shield' && (tank.ammo.shield ?? 0) > 0);
-    const owned = def.ammo === null ? '∞' : `${tank.ammo[w] ?? 0}`;
-    const locked = !unlocked;
+    const owned = def.ammo === null ? '∞' : String(tank.ammo[w] ?? 0);
+    const empty = def.ammo !== null && (tank.ammo[w] ?? 0) <= 0;
     const name = settings.lang === 'he' ? def.he : def.en;
     const desc = settings.lang === 'he' ? def.descHe : def.descEn;
-    return `<button class="weapon-card ${tank.weapon === w ? 'active' : ''}" data-action="weapon-pick" data-weapon="${w}" ${locked ? 'disabled' : ''}>
-      <div class="wc-top">
-        <span class="weapon-dot" style="--wc:${def.color};width:30px;height:30px;border-radius:9px">${weaponIcon(w)}</span>
-        <span class="wc-ammo">${owned}</span>
-      </div>
-      <div class="wc-name">${name}</div>
-      <div class="wc-bar" style="--wc:${def.color}"></div>
-      <div class="wc-desc">${desc}</div>
+    return `<button class="weapon-card ${tank.weapon === w ? 'active' : ''}" data-action="weapon-pick" data-weapon="${w}" ${empty ? 'disabled' : ''}>
+      <div class="wc-top"><span class="weapon-dot" style="--wc:${def.color}">${weaponIcon(w)}</span><span class="wc-ammo"><bdi dir="ltr">${empty ? t('weapon.empty') : owned}</bdi></span></div>
+      <div class="wc-name">${name}</div><div class="wc-bar" style="--wc:${def.color}"></div><div class="wc-desc">${desc}</div>
     </button>`;
   }).join('');
-  showOverlay(`
-    <div class="panel">
-      <div class="sheet-head">
-        <h2>${t('weapon.title')}</h2>
-        <button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('weapon.close')}</button>
-      </div>
-      <div class="weapon-grid">${cards}</div>
-    </div>`);
+  showOverlay('weapons', `<div class="panel"><div class="sheet-head"><h2>${t('weapon.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('weapon.close')}</button></div><div class="weapon-grid">${cards}</div></div>`);
 }
 
 function showPause(): void {
-  showOverlay(
-    `
-    <div class="panel">
-      <h2 style="text-align:center">${t('battle.paused')}</h2>
-      <div class="result-actions">
-        <button class="btn btn-hot btn-block" data-action="resume">${t('battle.resume')}</button>
-        <button class="btn btn-ghost btn-block" data-action="restart-battle">${t('battle.restart')}</button>
-        <button class="btn btn-ghost btn-block" data-action="settings">${t('menu.settings')}</button>
-        <button class="btn btn-ghost btn-block" data-action="quit-menu">${t('battle.quit')}</button>
-      </div>
-    </div>`,
-    true,
-  );
+  if (state && currentTank(state).human) currentTank(state).driveDir = 0;
+  synth.silenceBattle();
+  showOverlay('pause', `<div class="panel"><h2 style="text-align:center">${t('battle.paused')}</h2><div class="result-actions">
+    <button class="btn btn-hot btn-block" data-action="resume">${t('battle.resume')}</button>
+    <button class="btn btn-ghost btn-block" data-action="restart-battle">${t('battle.restart')}</button>
+    <button class="btn btn-ghost btn-block" data-action="settings">${t('menu.settings')}</button>
+    <button class="btn btn-ghost btn-block" data-action="quit-menu">${t('battle.quit')}</button>
+  </div></div>`, true);
 }
 
 function settingsHTML(): string {
+  const mv = Math.round((settings.musicVol ?? 0.7) * 100);
+  const sv = Math.round((settings.sfxVol ?? 0.9) * 100);
   return `
     <div class="panel">
-      <div class="sheet-head">
-        <h2>${t('settings.title')}</h2>
-        <button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('settings.close')}</button>
-      </div>
-      <div class="setting-row">
-        <span>${t('settings.sound')}</span>
-        <button class="toggle ${settings.sound ? 'on' : ''}" data-action="toggle-sound">${settings.sound ? t('settings.on') : t('settings.off')}</button>
-      </div>
-      <div class="setting-row">
-        <span>${t('settings.haptics')}</span>
-        <button class="toggle ${settings.haptics ? 'on' : ''}" data-action="toggle-haptics">${settings.haptics ? t('settings.on') : t('settings.off')}</button>
-      </div>
-      <div class="setting-row">
-        <span>${t('settings.guide')}</span>
-        <button class="toggle ${settings.guide ? 'on' : ''}" data-action="toggle-guide">${settings.guide ? t('settings.on') : t('settings.off')}</button>
-      </div>
-      <div class="setting-row">
-        <span>${t('settings.lang')}</span>
-        <div class="seg">
-          <button class="${settings.lang === 'he' ? 'active' : ''}" data-action="set-lang" data-lang="he">עברית</button>
-          <button class="${settings.lang === 'en' ? 'active' : ''}" data-action="set-lang" data-lang="en">English</button>
-        </div>
-      </div>
+      <div class="sheet-head"><h2>${t('settings.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('settings.close')}</button></div>
+      <div class="setting-row"><span>${t('settings.sound')}</span><button class="toggle ${settings.sound ? 'on' : ''}" data-action="toggle-sound">${settings.sound ? t('settings.on') : t('settings.off')}</button></div>
+      <div class="setting-row"><span>${t('settings.music')}</span><input type="range" class="vol" data-vol="music" min="0" max="100" value="${mv}" aria-label="${t('settings.music')}" /></div>
+      <div class="setting-row"><span>${t('settings.sfx')}</span><input type="range" class="vol" data-vol="sfx" min="0" max="100" value="${sv}" aria-label="${t('settings.sfx')}" /></div>
+      <div class="setting-row"><span>${t('settings.haptics')}</span><button class="toggle ${settings.haptics ? 'on' : ''}" data-action="toggle-haptics">${settings.haptics ? t('settings.on') : t('settings.off')}</button></div>
+      <div class="setting-row"><span>${t('settings.guide')}</span><button class="toggle ${settings.guide ? 'on' : ''}" data-action="toggle-guide">${settings.guide ? t('settings.on') : t('settings.off')}</button></div>
+      <div class="setting-row"><span>${t('settings.reduce')}</span><button class="toggle ${settings.reduce ? 'on' : ''}" data-action="toggle-reduce">${settings.reduce ? t('settings.on') : t('settings.off')}</button></div>
+      <div class="setting-row"><span>${t('settings.lang')}</span><div class="seg"><button class="${settings.lang === 'he' ? 'active' : ''}" data-action="set-lang" data-lang="he">עברית</button><button class="${settings.lang === 'en' ? 'active' : ''}" data-action="set-lang" data-lang="en">English</button></div></div>
     </div>`;
 }
-
 function showSettings(): void {
-  showOverlay(settingsHTML(), true);
+  showOverlay('settings', settingsHTML(), true);
+  overlayRoot().querySelectorAll('[data-vol]').forEach((el) => {
+    el.addEventListener('input', () => {
+      const input = el as HTMLInputElement;
+      const v = Number(input.value) / 100;
+      if (input.dataset.vol === 'music') settings.musicVol = v;
+      else settings.sfxVol = v;
+      synth.setVolumes(settings.musicVol ?? 0.7, settings.sfxVol ?? 0.9);
+      saveSettings();
+    });
+  });
 }
 
 function showHowto(): void {
-  const items = ['howto.1', 'howto.2', 'howto.3', 'howto.4', 'howto.5']
-    .map((k, i) => `<li><span class="num">${i + 1}</span><span>${t(k)}</span></li>`)
-    .join('');
-  showOverlay(
-    `
-    <div class="panel">
-      <div class="sheet-head">
-        <h2>${t('howto.title')}</h2>
-        <button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('settings.close')}</button>
-      </div>
-      <ul class="howto-list">${items}</ul>
-      <div style="height:14px"></div>
-      <button class="btn btn-primary btn-block" data-action="close-overlay">${t('howto.close')}</button>
-    </div>`,
-    true,
-  );
+  const items = ['howto.1', 'howto.2', 'howto.3', 'howto.4', 'howto.5'].map((k, i) => `<li><span class="num">${i + 1}</span><span>${t(k)}</span></li>`).join('');
+  showOverlay('howto', `<div class="panel"><div class="sheet-head"><h2>${t('howto.title')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('settings.close')}</button></div><ul class="howto-list">${items}</ul><button class="btn btn-primary btn-block" data-action="close-overlay">${t('howto.close')}</button></div>`, true);
 }
 
 function showResult(): void {
-  if (!pendingResult) return;
-  const r = pendingResult;
-  const acc = r.stats.shots > 0 ? Math.min(100, Math.round((r.stats.hits / r.stats.shots) * 100)) : 0;
-  const isCampaign = activeMode === 'campaign';
-  let actions = '';
+  if (!state) return;
+  const st = state;
+  const winner = st.tanks.find(tk => tk.id === st.winnerTank);
+  const player = st.mode === 'hotseat' && winner ? winner : st.tanks[0]!;
+  const acc = player.shots > 0 ? Math.min(100, Math.round((player.hits / player.shots) * 100)) : 0;
+  const isCampaign = st.mode === 'campaign';
+  let titleKey = 'result.win';
+  let titleClass = '';
+  let sub = '';
+  let reward: number | null = null;
+  let stars = 0;
+
   if (isCampaign) {
-    if (r.won && !r.campaignDone) {
-      actions = `
-        <div class="row">
-          <button class="btn btn-hot" data-action="result-shop">${t('result.shop')}</button>
-          <button class="btn btn-ghost" data-action="quit-menu">${t('result.menu')}</button>
-        </div>`;
-    } else if (r.won && r.campaignDone) {
-      actions = `
-        <div class="row">
-          <button class="btn btn-primary" data-action="open-campaign">${t('campaign.title')}</button>
-          <button class="btn btn-ghost" data-action="quit-menu">${t('result.menu')}</button>
-        </div>`;
+    const me = st.tanks.find((tk) => tk.human) ?? st.tanks[0]!;
+    if (st.winner === 'player') {
+      const stage = CAMPAIGN_STAGES[Math.min(CAMPAIGN_STAGES.length, activeStage) - 1]!;
+      const bonus = Math.min(220, Math.round(me.damage * 0.5));
+      reward = stage.reward + bonus;
+      stars = stageStars(me.hp / me.maxHp, me.shots > 0 ? me.hits / me.shots : 0, stage.turnLimit ?? null, st.playerTurns);
+      campaign.scrap += reward;
+      campaign.wins += 1;
+      campaign.battles += 1;
+      campaign.stars[activeStage] = Math.max(campaign.stars[activeStage] ?? 0, stars);
+      for (const w of WEAPON_ORDER) {
+        if (WEAPONS[w].ammo === null) continue;
+        campaign.ammo[w] = Math.max(0, me.ammo[w] ?? 0);
+      }
+      if (activeStage + 1 > CAMPAIGN_STAGES.length) campaign.done = true;
+      else campaign.stage = activeStage + 1;
+      saveCampaign();
+      titleKey = 'result.win';
+      sub = t('campaign.stage', { n: activeStage });
     } else {
-      actions = `
-        <div class="row">
-          <button class="btn btn-hot" data-action="result-retry">${t('result.rematch')}</button>
-          <button class="btn btn-ghost" data-action="quit-menu">${t('result.menu')}</button>
-        </div>`;
+      for (const w of WEAPON_ORDER) {
+        if (WEAPONS[w].ammo === null) continue;
+        campaign.ammo[w] = Math.max(0, me.ammo[w] ?? 0);
+      }
+      campaign.battles += 1;
+      saveCampaign();
+      titleKey = 'result.lose';
+      titleClass = 'lose';
+      sub = st.goal === 'turns' ? t('result.turnsOut') : st.goal === 'protect' && st.tower && st.tower.hp <= 0 ? t('result.towerLost') : t('result.lose');
     }
+  } else if (st.mode === 'hotseat') {
+    titleKey = st.winner === 'draw' ? 'result.draw' : `result.${st.winner}`;
+    // Every hotseat player is human. A victory belongs to the winning seat.
   } else {
-    actions = `
-      <div class="row">
-        <button class="btn btn-hot" data-action="result-rematch">${t('result.rematch')}</button>
-        <button class="btn btn-ghost" data-action="quit-menu">${t('result.menu')}</button>
-      </div>`;
+    const won = st.winner === 'player';
+    titleKey = st.winner === 'draw' ? 'result.draw' : won ? 'result.win' : 'result.lose';
+    titleClass = st.winner === 'enemy' ? 'lose' : '';
+    if (st.mode === 'rumble' && !st.teams) {
+      sub = winner ? t('result.winner', { name: nameFor(winner) }) : '';
+    } else if (st.mode === 'duel') {
+      sub = t('result.vs', { name: nameFor(st.tanks[1]!) });
+    }
+    // Unlocks count real quick battles as well as campaign play, never practice.
+    if (!tutorialBattle) {
+      if (won) campaign.wins++;
+      campaign.battles++;
+      saveCampaign();
+    }
   }
-  showOverlay(
-    `
+
+  const victory = st.winner === 'player' || (st.mode === 'hotseat' && st.winner !== 'draw');
+  synth.setMood(victory ? 'win' : 'menu');
+  if (victory) synth.victory();
+  else synth.defeat();
+  vibrate(victory ? [30, 40, 60] : 90, settings.haptics);
+  clearBattleSave();
+
+  const nextLabel = isCampaign && st.winner === 'player' && !campaign.done ? t('result.next') : isCampaign && st.winner === 'player' ? t('campaign.title') : t('result.rematch');
+  const nextAction = isCampaign && st.winner === 'player' && !campaign.done ? 'result-next' : isCampaign && st.winner === 'player' ? 'open-campaign' : 'result-rematch';
+  const starRow = isCampaign && st.winner === 'player' ? `<div class="result-stars">${'★'.repeat(stars)}${'☆'.repeat(3 - stars)}</div>` : '';
+
+  showOverlay('result', `
     <div class="panel">
-      <div class="result-title ${r.titleClass}">${t(r.titleKey)}</div>
-      <div class="result-sub">${r.subText}</div>
-      ${r.reward !== null ? `<div class="reward-line">${t('result.reward')}: +${r.reward}</div><div style="height:10px"></div>` : ''}
+      <div class="result-title ${titleClass}">${t(titleKey)}</div>
+      <div class="result-sub">${sub}</div>
+      ${starRow}
+      ${reward !== null ? `<div class="reward-line">${t('result.reward')}: <bdi dir="ltr">+${reward}</bdi></div>` : ''}
       <div class="stats-grid">
-        <div class="stat"><span>${t('result.shots')}</span><b>${r.stats.shots}</b></div>
-        <div class="stat"><span>${t('result.hits')}</span><b>${r.stats.hits}</b></div>
-        <div class="stat"><span>${t('result.accuracy')}</span><b class="amber">${acc}%</b></div>
-        <div class="stat"><span>${t('result.damage')}</span><b class="amber">${r.stats.damage}</b></div>
+        <div class="stat"><span>${t('result.accuracy')}</span><b class="amber"><bdi dir="ltr">${acc}%</bdi></b></div>
+        <div class="stat"><span>${t('result.damage')}</span><b class="amber"><bdi dir="ltr">${player.damage}</bdi></b></div>
+        <div class="stat"><span>${t('result.shots')}</span><b><bdi dir="ltr">${player.shots}</bdi></b></div>
+        <div class="stat"><span>${t('result.best')}</span><b><bdi dir="ltr">${player.bestShot}</bdi></b></div>
       </div>
-      <div class="result-actions">${actions}</div>
-    </div>`,
-    true,
-  );
+      <div class="result-actions">
+        <button class="btn btn-hot btn-block" data-action="${nextAction}">${nextLabel}</button>
+        <div class="row">
+          ${isCampaign && st.winner === 'player' ? `<button class="btn btn-ghost" data-action="result-shop">${t('result.shop')}</button>` : ''}
+          <button class="btn btn-ghost" data-action="quit-menu">${t('result.menu')}</button>
+        </div>
+      </div>
+    </div>`, true);
 }
 
-/* ------------------------------------------------------------- game logic */
+/* ------------------------------------------------------------- tutorial */
+
+const TUTORIAL_KEYS = ['tutorial.drive', 'tutorial.aim', 'tutorial.wind', 'tutorial.fire'];
+
+function showTutorialStep(): void {
+  if (tutorialStep < 0 || tutorialStep >= TUTORIAL_KEYS.length) return;
+  showOverlay('tutorial', `
+    <div class="panel tutorial-card">
+      <div class="tutorial-step"><bdi dir="ltr">${tutorialStep + 1}/${TUTORIAL_KEYS.length}</bdi></div>
+      <p>${t(TUTORIAL_KEYS[tutorialStep]!)}</p>
+      <div class="row">
+        <button class="btn btn-ghost btn-sm" data-action="tutorial-skip">${t('tutorial.skip')}</button>
+        <button class="btn btn-primary btn-sm" data-action="tutorial-next">${t('tutorial.next')}</button>
+      </div>
+    </div>`);
+  if (tutorialStep === 2) tutorialTimer.schedule(() => {
+    if (overlayKind === 'tutorial') { tutorialStep = 3; showTutorialStep(); }
+  }, 2200);
+}
+
+function returnToBattle(): void {
+  closeOverlay();
+  if (tutorialStep >= 0 && !paused && !resultShown) showTutorialStep();
+}
+
+function aimed(): void {
+  tutorialAimed = true;
+  advanceTutorial();
+}
+
+function advanceTutorial(): void {
+  if (tutorialStep < 0) return;
+  // the wind card (step 2) never advances on a finger move — only Next or its timer
+  const next = tutorialAdvance(tutorialStep, tutorialDrove, tutorialAimed);
+  if (next !== tutorialStep) {
+    tutorialStep = next;
+    showTutorialStep();
+  }
+}
+
+function finishTutorial(): void {
+  tutorialStep = -1;
+  tutorialTimer.cancel();
+  closeOverlay();
+  syncBattleUi(true);
+  showToast(t('tutorial.done'));
+}
+
+/* ------------------------------------------------------------- actions */
 
 function doFire(): void {
-  if (!state || !canControl()) return;
+  if (!state || !canFire()) return;
   synth.unlock();
   const tank = currentTank(state);
-  if (tank.weapon === 'shield') {
-    if (!fireWeapon(state, { weapon: 'shield' })) return;
-    closeOverlay();
+  if (tank.weapon !== 'baby' && (tank.ammo[tank.weapon] ?? 0) <= 0) tank.weapon = 'baby';
+  if (tank.weapon === 'shield' || tank.weapon === 'emp') {
+    if (!fireWeapon(state, { weapon: tank.weapon })) return;
     vibrate(20, settings.haptics);
+    lastTurnKey = '';
     syncBattleUi(true);
     return;
   }
   if (!fireWeapon(state, { weapon: tank.weapon })) return;
   vibrate(12, settings.haptics);
-  closeOverlay();
+  lastTurnKey = '';
   syncBattleUi(true);
+  if (tutorialStep >= 0) finishTutorial();
 }
 
 function startCampaignStage(stageId: number): void {
-  startBattle({
-    mode: 'campaign',
-    stage: stageId,
-    ammo: { ...campaign.ammo },
-    seed: (Math.random() * 0xffffffff) >>> 0,
-  });
+  startBattle({ mode: 'campaign', stage: stageId, ammo: { ...campaign.ammo }, seed: (Math.random() * 0xffffffff) >>> 0 });
 }
 
-function handleCampaignWin(player: Tank): void {
-  const st = CAMPAIGN_STAGES[Math.min(CAMPAIGN_STAGES.length, activeStage) - 1]!;
-  const bonus = Math.min(220, Math.round(player.damage * 0.5));
-  const reward = st.reward + bonus;
-  campaign.scrap += reward;
-  campaign.wins += 1;
-  for (const w of WEAPON_ORDER) {
-    if (WEAPONS[w].ammo === null) continue;
-    campaign.ammo[w] = Math.max(0, player.ammo[w] ?? 0);
-  }
-  const nextStage = activeStage + 1;
-  if (nextStage > CAMPAIGN_STAGES.length) {
-    campaign.done = true;
-  } else {
-    campaign.stage = nextStage;
-  }
-  saveCampaign();
-  pendingResult = {
-    won: true,
-    titleKey: 'result.win',
-    titleClass: '',
-    subText: settings.lang === 'he' ? `שלב ${activeStage} הושלם · ${st.reward + bonus} שלל` : `Stage ${activeStage} cleared · ${reward} scrap`,
-    reward,
-    stats: player,
-    campaignDone: campaign.done,
-  };
-}
-
-function handleCampaignLose(player: Tank): void {
-  for (const w of WEAPON_ORDER) {
-    if (WEAPONS[w].ammo === null) continue;
-    campaign.ammo[w] = Math.max(0, player.ammo[w] ?? 0);
-  }
-  campaign.done = false;
-  saveCampaign();
-  pendingResult = {
-    won: false,
-    titleKey: 'result.lose',
-    titleClass: 'lose',
-    subText: settings.lang === 'he' ? 'התחמושת נגמרה? קונים הכינו בחנות ונסו שוב.' : 'Try again — stock up in the depot first.',
-    reward: null,
-    stats: player,
-  };
-}
-
-function prepareResult(): void {
+function saveBattle(): void {
   if (!state) return;
-  const st = state;
-  const player = st.tanks.find((tk) => tk.human && (st.mode !== 'hotseat' || tk.id === 0)) ?? st.tanks[0]!;
-  if (st.mode === 'campaign') {
-    const me = st.tanks.find((tk) => tk.human) ?? st.tanks[0]!;
-    if (st.winner === 'player') handleCampaignWin(me);
-    else handleCampaignLose(me);
-  } else if (st.mode === 'hotseat') {
-    const winnerTank = st.tanks.find((tk) => tk.id === st.winnerTank) ?? null;
-    const key = st.winner === 'p1' ? 'result.p1' : st.winner === 'p2' ? 'result.p2' : 'result.draw';
-    pendingResult = {
-      won: !!winnerTank,
-      titleKey: key,
-      titleClass: st.winner === 'p2' ? 'lose' : '',
-      subText: winnerTank ? t('result.vs', { name: winnerTank.callsign }) : '',
-      reward: null,
-      stats: winnerTank ?? player,
-    };
-  } else {
-    const won = st.winner === 'player';
-    pendingResult = {
-      won,
-      titleKey: won ? 'result.win' : 'result.lose',
-      titleClass: won ? '' : 'lose',
-      subText: won ? t('result.vs', { name: st.tanks.find((x) => !x.human)?.callsign ?? '' }) : t('result.vs', { name: st.tanks.find((x) => !x.human)?.callsign ?? '' }),
-      reward: null,
-      stats: player,
-    };
+  const data = serializeBattle(state);
+  try {
+    if (data) localStorage.setItem('scorch.battle', JSON.stringify({ ...data, tutorial: tutorialBattle }));
+  } catch {
+    /* ignore */
   }
-  const res = pendingResult;
-  if (!res) return;
-  if (res.won) synth.victory();
-  else if (st.mode !== 'hotseat' || st.winner === 'draw') synth.defeat();
-  vibrate(res.won ? [30, 40, 60] : 90, settings.haptics);
-  showResult();
+}
+// A checkpoint already reflects shots spent and crates collected. Add only
+// the newly paid round, once, even if the player resumes more than once.
+function creditSuspendedBattle(weapon: WeaponId): void {
+  try {
+    const raw = localStorage.getItem('scorch.battle');
+    if (!raw) return;
+    const saved: SavedBattle = JSON.parse(raw);
+    if (saved.mode !== 'campaign' || saved.stage !== campaign.stage) return;
+    const ammo = saved.tanks.find(t => t.human)?.ammo;
+    if (!ammo) return;
+    ammo[weapon] = (ammo[weapon] ?? 0) + 1;
+    localStorage.setItem('scorch.battle', JSON.stringify(saved));
+  } catch {
+    // A stale checkpoint must never overwrite the paid inventory on victory or defeat.
+    clearBattleSave();
+  }
 }
 
-function processEvents(evs: GameEvent[]): void {
-  if (!state) return;
-  let stripDirty = false;
-  for (const ev of evs) {
-    switch (ev.type) {
-      case 'fire':
-        synth.fire();
-        break;
-      case 'explode':
-        synth.explode(ev.radius, ev.weapon);
-        vibrate(ev.radius > 80 ? [18, 30, 22] : 14, settings.haptics);
-        stripDirty = true;
-        break;
-      case 'split':
-        synth.split();
-        break;
-      case 'shield':
-        synth.shield();
-        vibrate(25, settings.haptics);
-        break;
-      case 'damage':
-      case 'burn':
-      case 'fall':
-        synth.damage();
-        stripDirty = true;
-        break;
-      case 'turn':
-        synth.turn();
-        break;
-      default:
-        break;
-    }
+function clearBattleSave(): void {
+  try {
+    localStorage.removeItem('scorch.battle');
+  } catch {
+    /* ignore */
   }
-  if (stripDirty) renderStrip();
 }
-
-/* ----------------------------------------------------------------- action */
 
 function handleAction(action: string, el: HTMLElement): void {
   synth.unlock();
@@ -942,31 +1093,22 @@ function handleAction(action: string, el: HTMLElement): void {
       saveSettings();
       applyLang();
       synth.click();
-      if (screen === 'menu') renderMenu();
-      else if (screen === 'campaign') renderCampaign();
-      else if (screen === 'shop') renderShop();
-      else {
-        renderBattle();
-        if (overlayEl && overlayEl.innerHTML) closeOverlay();
-      }
+      rerender();
       break;
     case 'sound-toggle':
       settings.sound = !settings.sound;
       synth.enabled = settings.sound;
       saveSettings();
       if (settings.sound) synth.click();
-      if (screen === 'menu') renderMenu();
-      else syncBattleUi(true);
-      if (overlayEl && overlayEl.querySelector('[data-action="toggle-sound"]')) showSettings();
+      // in battle just swap the icon — rebuilding the scene leaks WebGL contexts
+      if (screen === 'battle') syncBattleUi(true);
+      else rerender();
       break;
     case 'toggle-sound':
       settings.sound = !settings.sound;
       synth.enabled = settings.sound;
       saveSettings();
-      if (settings.sound) synth.click();
       showSettings();
-      if (screen === 'menu') renderMenu();
-      else syncBattleUi(true);
       break;
     case 'toggle-haptics':
       settings.haptics = !settings.haptics;
@@ -979,20 +1121,18 @@ function handleAction(action: string, el: HTMLElement): void {
       saveSettings();
       showSettings();
       break;
-    case 'set-lang': {
-      const lang = el.dataset.lang as Lang;
-      settings.lang = lang;
+    case 'toggle-reduce':
+      settings.reduce = !settings.reduce;
+      saveSettings();
+      showSettings();
+      break;
+    case 'set-lang':
+      settings.lang = el.dataset.lang as Lang;
       saveSettings();
       applyLang();
-      if (screen === 'menu') renderMenu();
-      else if (screen === 'campaign') renderCampaign();
-      else if (screen === 'shop') renderShop();
-      else {
-        renderBattle();
-        showSettings();
-      }
+      rerender();
+      if (screen === 'battle') showSettings();
       break;
-    }
     case 'open-quick':
       menuPanel = 'quick';
       synth.click();
@@ -1013,13 +1153,93 @@ function handleAction(action: string, el: HTMLElement): void {
       synth.click();
       renderMenu();
       break;
-    case 'start-quick':
+    case 'pick-tanks':
+      quickTanks = Number(el.dataset.n) || 4;
+      if (quickTanks < 4) quickTeams = false;
       synth.click();
-      startBattle({ mode: quickMode === 'rumble' ? 'rumble' : 'duel', difficulty: quickDiff, stage: 4 });
+      renderMenu();
       break;
-    case 'start-hotseat':
+    case 'pick-teams':
+      quickTeams = el.dataset.v === '1';
       synth.click();
-      startBattle({ mode: 'hotseat', stage: 4 });
+      renderMenu();
+      break;
+    case 'pick-arena':
+      quickArena = el.dataset.a as ArenaId;
+      synth.click();
+      renderMenu();
+      break;
+    case 'pick-wind':
+      quickWind = el.dataset.w as WindStrength;
+      synth.click();
+      renderMenu();
+      break;
+    case 'start-quick':
+      menuPanel = 'main';
+      synth.click();
+      startBattle({
+        mode: quickMode,
+        difficulty: quickDiff,
+        stage: 4,
+        arena: quickArena,
+        wind: quickWind,
+        ...quickRoster(quickMode, quickTanks, quickTeams),
+      });
+      break;
+    case 'open-hotseat':
+      synth.click();
+      showOverlay('hotseat', `<div class="panel"><div class="sheet-head"><h2>${t('menu.hotseat')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('common.close')}</button></div>
+        <p class="panel-sub">${t('menu.hotseat.desc')}</p>
+        <div class="field-label">${t('mode.players')}</div>
+        <div class="chips">${[2, 3, 4].map((n) => `<button class="chip ${hotseatPlayers === n ? 'active' : ''}" data-action="hotseat-pick" data-n="${n}">${n}</button>`).join('')}</div>
+        <div style="height:14px"></div><button class="btn btn-hot btn-block" data-action="hotseat-start">${t('menu.start')}</button></div>`, true);
+      break;
+    case 'hotseat-pick':
+      // tapping a number only selects; the Start button begins the battle
+      hotseatPlayers = Number(el.dataset.n) || 2;
+      synth.click();
+      handleAction('open-hotseat', app);
+      break;
+    case 'hotseat-start':
+      synth.click();
+      startBattle({ mode: 'hotseat', stage: 4, arena: quickArena, hotseatPlayers });
+      break;
+    case 'continue-battle': {
+      synth.click();
+      try {
+        const raw = localStorage.getItem('scorch.battle');
+        if (raw) {
+          const saved = JSON.parse(raw);
+          state = deserializeBattle(saved);
+          tutorialBattle = saved.tutorial === true;
+          activeMode = state.mode;
+          activeStage = state.stage;
+          screen = 'battle';
+          resultShown = false;
+          paused = false;
+          renderBattle();
+        }
+      } catch {
+        clearBattleSave();
+        renderMenu();
+      }
+      break;
+    }
+    case 'open-tanks':
+      synth.click();
+      showTanks();
+      break;
+    case 'pick-class':
+      campaign.tankClass = el.dataset.c as TankClassId;
+      saveCampaign();
+      synth.click();
+      showTanks();
+      break;
+    case 'pick-paint':
+      campaign.paint = el.dataset.p as string;
+      saveCampaign();
+      synth.click();
+      showTanks();
       break;
     case 'open-campaign':
       synth.click();
@@ -1028,7 +1248,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'camp-play':
       synth.click();
       if (campaign.done) renderCampaign();
-      else startCampaignStage(campaign.stage);
+      else startCampaignStage(el.dataset.stage ? Number(el.dataset.stage) : campaign.stage);
       break;
     case 'camp-shop':
       synth.click();
@@ -1039,7 +1259,8 @@ function handleAction(action: string, el: HTMLElement): void {
       renderCampaign();
       break;
     case 'camp-restart':
-      campaign = { ...DEFAULT_CAMPAIGN, ammo: { ...DEFAULT_CAMPAIGN.ammo } };
+      // restart the campaign but keep wins, unlocked tanks and paint
+      campaign = resetCampaignProgress(campaign);
       saveCampaign();
       synth.click();
       renderCampaign();
@@ -1051,6 +1272,7 @@ function handleAction(action: string, el: HTMLElement): void {
       campaign.scrap -= def.cost;
       campaign.ammo[w] = (campaign.ammo[w] ?? 0) + 1;
       saveCampaign();
+      creditSuspendedBattle(w);
       synth.click();
       renderShop();
       break;
@@ -1066,36 +1288,35 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'close-overlay':
       synth.click();
       if (paused) showPause();
-      else closeOverlay();
+      else returnToBattle();
       break;
     case 'battle-pause':
       if (!state || resultShown) break;
       paused = true;
+      saveBattle();
       synth.click();
       showPause();
+      lastTurnKey = '';
       syncBattleUi(true);
       break;
     case 'resume':
       paused = false;
       synth.click();
-      closeOverlay();
+      returnToBattle();
+      lastTurnKey = '';
       syncBattleUi(true);
+      presentUpdate();
       break;
     case 'restart-battle':
       paused = false;
       synth.click();
-      closeOverlay();
-      startBattle({
-        mode: activeMode,
-        difficulty: quickDiff,
-        stage: activeStage,
-        ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo,
-      });
+      startBattle({ tutorial: tutorialBattle, ...(state ? repeatOptions(state) : { mode: activeMode, difficulty: quickDiff, stage: activeStage, arena: quickArena, hotseatPlayers }), ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo });
       break;
     case 'quit-menu':
       paused = false;
       synth.click();
       renderMenu();
+      presentUpdate();
       break;
     case 'weapon-open':
       synth.click();
@@ -1103,75 +1324,129 @@ function handleAction(action: string, el: HTMLElement): void {
       break;
     case 'weapon-pick': {
       const w = el.dataset.weapon as WeaponId;
-      if (!state || !canControl()) break;
-      const tank = currentTank(state);
-      if (!WEAPONS[w]) break;
+      if (!state || !canFire() || !WEAPONS[w]) break;
       synth.click();
-      if (w === 'shield') {
-        closeOverlay();
-        if (fireWeapon(state, { weapon: 'shield' })) {
+      if (w === 'shield' || w === 'emp') {
+        if (tutorialStep >= 0) finishTutorial();
+        else closeOverlay();
+        if (fireWeapon(state, { weapon: w })) {
           vibrate(20, settings.haptics);
+          lastTurnKey = '';
           syncBattleUi(true);
         }
         break;
       }
-      tank.weapon = w;
-      closeOverlay();
+      currentTank(state).weapon = w;
+      returnToBattle();
+      lastTurnKey = '';
       syncBattleUi(true);
       break;
     }
-    case 'facing': {
+    case 'facing':
       if (!state || !canControl()) break;
-      const tank = currentTank(state);
-      tank.facing = tank.facing === 1 ? -1 : 1;
+      currentTank(state).facing = currentTank(state).facing === 1 ? -1 : 1;
       synth.click();
+      lastTurnKey = '';
+      syncBattleUi(true);
+      break;
+    case 'angle-minus':
+    case 'angle-plus':
+    case 'power-minus':
+    case 'power-plus': {
+      if (!state || !canControl()) break;
+      const tk = currentTank(state);
+      const d = action.endsWith('plus') ? 1 : -1;
+      if (action.startsWith('angle')) tk.angle = Math.max(0, Math.min(90, tk.angle + d));
+      else tk.power = Math.max(10, Math.min(100, tk.power + d));
+      aimed();
+      synth.turret();
+      lastTurnKey = '';
       syncBattleUi(true);
       break;
     }
+    case 'toggle-sliders':
+      slidersOpen = !slidersOpen;
+      synth.click();
+      lastTurnKey = '';
+      syncBattleUi(true);
+      break;
     case 'fire':
       doFire();
       break;
     case 'result-rematch':
       synth.click();
-      startBattle({
-        mode: activeMode,
-        difficulty: quickDiff,
-        stage: activeStage,
-        ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo,
-      });
+      startBattle({ tutorial: tutorialBattle, ...(state ? repeatOptions(state) : { mode: activeMode, difficulty: quickDiff, stage: activeStage, arena: quickArena, hotseatPlayers }), ammo: activeMode === 'campaign' ? { ...campaign.ammo } : activeAmmo });
+      break;
+    case 'result-next':
+      synth.click();
+      startCampaignStage(campaign.stage);
       break;
     case 'result-shop':
       synth.click();
       renderShop();
       break;
-    case 'result-retry':
+    case 'tutorial-start':
       synth.click();
-      startCampaignStage(campaign.stage);
+      startBattle({ mode: 'duel', difficulty: 'easy', stage: 4, tutorial: true });
+      break;
+    case 'tutorial-next':
+      tutorialStep++;
+      if (tutorialStep >= TUTORIAL_KEYS.length) finishTutorial();
+      else showTutorialStep();
+      break;
+    case 'tutorial-skip':
+      finishTutorial();
       break;
     case 'update-install': {
       const bridge = nativeBridge();
       if (!bridge || !pendingUpdate) break;
-      const res = bridge.downloadAndInstall(pendingUpdate.apkUrl, pendingUpdate.sha256, pendingUpdate.signerSha256);
-      closeOverlay();
-      if (res && res !== 'ok') showToast(t('update.failed', { reason: String(res) }));
-      else showToast(t('update.downloading'));
+      let res: string | void;
+      try {
+        res = bridge.downloadAndInstall(pendingUpdate.apkUrl, pendingUpdate.sha256, pendingUpdate.signerSha256);
+      } catch (err) {
+        showUpdateError(String(err));
+        break;
+      }
+      if (res && res !== 'ok') showUpdateError(String(res));
+      else {
+        pendingUpdate = null;
+        dismissUpdate();
+        showToast(t('update.downloading'));
+      }
       break;
     }
     case 'update-later':
-      closeOverlay();
+      // dismiss for now: clear the pending offer and any retry timer so it does
+      // not pop back up; the next real check (10 min / foreground) may offer again
+      pendingUpdate = null;
+      pendingWebVersion = null;
+      updateTimer.cancel();
+      webTimer.cancel();
+      dismissUpdate();
+      break;
+    case 'web-reload':
+      location.reload();
       break;
     default:
       break;
   }
-  void el;
 }
 
-/* ---------------------------------------------------------------- listeners */
+function rerender(): void {
+  if (screen === 'menu') renderMenu();
+  else if (screen === 'campaign') renderCampaign();
+  else if (screen === 'shop') renderShop();
+  else {
+    renderBattle();
+    if (paused) showPause();
+  }
+}
+
+/* ------------------------------------------------------------- listeners */
 
 app.addEventListener('click', (e) => {
   const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
-  if (!target) return;
-  if ((target as HTMLButtonElement).disabled) return;
+  if (!target || (target as HTMLButtonElement).disabled) return;
   handleAction(target.dataset.action!, target);
 });
 
@@ -1180,49 +1455,55 @@ document.addEventListener('click', (e) => {
   if (!ov) return;
   const target = (e.target as HTMLElement).closest<HTMLElement>('[data-action]');
   if (target) {
-    if ((target as HTMLButtonElement).disabled) return;
-    handleAction(target.dataset.action!, target);
+    if (!(target as HTMLButtonElement).disabled) handleAction(target.dataset.action!, target);
     return;
   }
-  if (e.target === ov && !paused && !(state && state.phase === 'over')) {
-    closeOverlay();
-  }
+  if (e.target === ov && !paused && !resultShown) winHooks.__scorchBack?.();
 });
 
-function overlayOpen(): boolean {
-  return !!(overlayEl && overlayEl.isConnected && overlayEl.innerHTML.trim().length > 0);
-}
-
+const keysDown = new Set<string>();
 window.addEventListener('keydown', (e) => {
-  if (!state || screen !== 'battle') return;
-  if (OVERLAY_TARGETS.has(e.key)) return;
-  if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
-    if (resultShown) return;
-    e.preventDefault();
-    if (overlayOpen()) {
-      const hasResume = !!overlayEl!.querySelector('[data-action="resume"]');
-      if (paused && hasResume) handleAction('resume', app);
-      else handleAction('close-overlay', app);
-    } else if (!paused) {
-      handleAction('battle-pause', app);
-    }
+  if (e.key === 'Escape') {
+    if (winHooks.__scorchBack?.()) e.preventDefault();
     return;
   }
-  if (overlayOpen() || !canControl()) return;
+  if (!state || screen !== 'battle') return;
+  if (e.key.toLowerCase() === 'p' && !resultShown) {
+    e.preventDefault();
+    if (paused || (overlayOpen() && overlayKind !== 'tutorial')) winHooks.__scorchBack?.();
+    else handleAction('battle-pause', app);
+    return;
+  }
+  if ((overlayOpen() && overlayKind !== 'tutorial') || !canControl()) return;
+  if (e.target instanceof HTMLInputElement && e.target.type === 'range' && e.key.startsWith('Arrow')) return;
   const tank = currentTank(state);
   let handled = true;
   switch (e.key) {
+    case 'a':
+    case 'A':
+    case 'ArrowLeft':
+      if (e.key === 'ArrowLeft') tank.power = Math.min(100, tank.power + (e.shiftKey ? 5 : 1));
+      else {
+        tank.driveDir = -1;
+        tutorialDrove = true;
+        advanceTutorial();
+      }
+      break;
+    case 'd':
+    case 'D':
+    case 'ArrowRight':
+      if (e.key === 'ArrowRight') tank.power = Math.max(10, tank.power - (e.shiftKey ? 5 : 1));
+      else {
+        tank.driveDir = 1;
+        tutorialDrove = true;
+        advanceTutorial();
+      }
+      break;
     case 'ArrowUp':
-      tank.angle = Math.min(89, tank.angle + (e.shiftKey ? 5 : 1));
+      tank.angle = Math.min(90, tank.angle + (e.shiftKey ? 5 : 1));
       break;
     case 'ArrowDown':
       tank.angle = Math.max(0, tank.angle - (e.shiftKey ? 5 : 1));
-      break;
-    case 'ArrowRight':
-      tank.power = Math.max(10, tank.power - (e.shiftKey ? 5 : 1));
-      break;
-    case 'ArrowLeft':
-      tank.power = Math.min(100, tank.power + (e.shiftKey ? 5 : 1));
       break;
     case 'f':
     case 'F':
@@ -1240,42 +1521,162 @@ window.addEventListener('keydown', (e) => {
       handled = false;
   }
   if (handled) {
+    if (e.key.startsWith('Arrow')) aimed();
     e.preventDefault();
-    if (refs) {
-      lastTurnKey = '';
-      syncBattleUi(true);
-    }
+    keysDown.add(e.key);
+    lastTurnKey = '';
+    syncBattleUi(true);
   }
 });
-
-const OVERLAY_TARGETS = new Set<string>(['Tab']);
-
-window.addEventListener('resize', () => {
-  renderer?.resize();
+window.addEventListener('keyup', (e) => {
+  keysDown.delete(e.key);
+  if (!state || screen !== 'battle') return;
+  const tk = currentTank(state);
+  if (!tk.human) return;
+  if ((e.key === 'a' || e.key === 'A') && tk.driveDir === -1) tk.driveDir = 0;
+  if ((e.key === 'd' || e.key === 'D') && tk.driveDir === 1) tk.driveDir = 0;
 });
 
-/* ------------------------------------------------------------------- frame */
+window.addEventListener('resize', () => renderer?.resize());
+
+/* ---------------------------------------------------------------- frame */
 
 let lastTs = 0;
+let timeScale = 1;
+let slowmoLeft = 0;
+const reduceMotionMQ = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function triggerSlowmo(seconds: number): void {
+  if (reduceMotionMQ.matches || settings.reduce) return;
+  slowmoLeft = Math.max(slowmoLeft, seconds);
+}
+function skipCinematic(): void {
+  slowmoLeft = 0;
+  timeScale = 1;
+  renderer?.skipCinematic();
+}
+
 function frame(ts: number): void {
   const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0;
   lastTs = ts;
+  if (slowmoLeft > 0) {
+    slowmoLeft -= dt;
+    timeScale = 0.28;
+    if (slowmoLeft <= 0) timeScale = 1;
+  } else {
+    timeScale += (1 - timeScale) * Math.min(1, dt * 8);
+  }
   if (state && renderer && screen === 'battle') {
-    if (!paused && !resultShown) update(state, dt);
+    if (!battlePaused() && !resultShown) update(state, dt * timeScale);
     const evs = state.events.splice(0);
     renderer.handleEvents(evs, state);
     processEvents(evs);
+    const cur = currentTank(state);
+    const throttle = Math.min(1, Math.abs(cur.driveVel) / TANK_CLASSES[cur.cls].speed);
+    if (!battlePaused() && !resultShown && !document.hidden) {
+      synth.setEngine(throttle, Math.abs(cur.driveVel));
+      synth.setWind(state.wind);
+    }
     syncBattleUi();
-    renderer.draw(state, { preview: settings.guide });
+    renderer.draw(state, {
+      preview: settings.guide,
+      alpha: state.acc / (1 / 120),
+      reduceMotion: reduceMotionMQ.matches || !!settings.reduce,
+      nameFor,
+    });
+    updateFoeIndicator();
     if (state.phase === 'over' && state.winner && !resultShown) {
       resultShown = true;
-      prepareResult();
+      showResult();
       lastTurnKey = '';
       syncBattleUi(true);
     }
   }
   requestAnimationFrame(frame);
 }
+
+function updateFoeIndicator(): void {
+  const el = app.querySelector('.foe-indicator') as HTMLElement | null;
+  if (!el || !state || !renderer) return;
+  const cur = currentTank(state);
+  const foes = state.tanks.filter((o) => o.alive && o.team !== cur.team);
+  if (foes.length === 0 || state.phase !== 'aim' || slidersOpen) {
+    el.hidden = true;
+    return;
+  }
+  foes.sort((a, b) => Math.abs(a.x - cur.x) - Math.abs(b.x - cur.x));
+  const foe = foes[0]!;
+  const s = renderer.worldToScreen(foe.x, foe.y - 20);
+  const w = window.innerWidth;
+  if (s.x > 20 && s.x < w - 20) {
+    el.hidden = true;
+    return;
+  }
+  const left = s.x <= 20;
+  const dist = Math.round(Math.abs(foe.x - cur.x));
+  el.hidden = false;
+  el.style.left = left ? 'calc(8px + var(--safe-left))' : 'auto';
+  el.style.right = left ? 'auto' : 'calc(8px + var(--safe-right))';
+  el.innerHTML = `${left ? '‹' : '›'} <span>${nameFor(foe)}</span> <bdi dir="ltr">${dist}</bdi>`;
+}
+
+function processEvents(evs: GameEvent[]): void {
+  if (!state) return;
+  let stripDirty = false;
+  for (const ev of evs) {
+    switch (ev.type) {
+      case 'fire':
+        synth.fire(ev.weapon);
+        break;
+      case 'drive':
+        synth.drive();
+        break;
+      case 'cratePickup':
+        synth.pickup();
+        stripDirty = true;
+        break;
+      case 'emp':
+      case 'airstrike':
+        synth.fire(ev.type);
+        break;
+      case 'explode':
+        synth.explode(ev.radius, ev.weapon);
+        vibrate(ev.radius > 80 ? [18, 30, 22] : 14, settings.haptics);
+        if (state.tanks.some((tk) => tk.alive && Math.hypot(tk.x - ev.x, tk.y - 14 - ev.y) < 46)) triggerSlowmo(0.35);
+        stripDirty = true;
+        break;
+      case 'split':
+        synth.split();
+        break;
+      case 'shield':
+        synth.shield();
+        vibrate(25, settings.haptics);
+        break;
+      case 'damage':
+        if (ev.killed) triggerSlowmo(0.5);
+        synth.damage();
+        stripDirty = true;
+        break;
+      case 'burn':
+      case 'fall':
+      case 'lava':
+        synth.damage();
+        stripDirty = true;
+        break;
+      case 'turn':
+        synth.turn();
+        saveBattle();
+        break;
+      case 'wind':
+        break;
+      default:
+        break;
+    }
+  }
+  if (stripDirty) renderStrip();
+}
+
+/* ----------------------------------------------------------------- toast */
 
 function showToast(message: string): void {
   const old = document.querySelector('.toast');
@@ -1288,105 +1689,196 @@ function showToast(message: string): void {
   toastTimer = window.setTimeout(() => el.remove(), 2600);
 }
 
+/* --------------------------------------------------------------- updates */
+
+function dismissUpdate(): void {
+  closeOverlay();
+  if (paused) showPause(); // Backgrounding during an offer still requires Resume.
+  if (screen === 'battle') syncBattleUi(true);
+}
+
 function showUpdateDialog(m: VersionManifest): void {
-  const notes = (m.notes ?? []).slice(0, 8).map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`).join('');
-  showOverlay(
-    `
+  const notes = pickUpdateNotes(m, settings.lang)
+    .map((line) => `<li><span class="num">✦</span><span>${escapeHtml(line)}</span></li>`)
+    .join('');
+  const author = typeof m.author === 'string' ? escapeHtml(m.author) : '';
+  const versionName = escapeHtml(m.versionName);
+  showOverlay('update', `
     <div class="panel">
-      <div class="sheet-head">
-        <h2>${t('update.title')}</h2>
-        <span class="pill amber">${t('update.inApp')}</span>
-      </div>
-      <p class="panel-sub">${t('update.version', { v: m.versionName, c: m.versionCode })}</p>
-      ${notes ? `<ul class="howto-list">${notes}</ul><div style="height:12px"></div>` : ''}
+      <div class="sheet-head"><h2>${t('update.title')}</h2><span class="pill amber">${t('update.inApp')}</span></div>
+      <p class="panel-sub">${t('update.version', { v: versionName, c: m.versionCode })}${author ? ` · ${author}` : ''}</p>
+      ${notes ? `<ul class="howto-list">${notes}</ul>` : ''}
       <div class="result-actions">
         <button class="btn btn-hot btn-block" data-action="update-install">${t('update.install')}</button>
         <button class="btn btn-ghost btn-block" data-action="update-later">${t('update.later')}</button>
       </div>
-    </div>`,
-    true,
-  );
+    </div>`, true);
+}
+
+function showUpdateError(reason: string): void {
+  showOverlay('update', `
+    <div class="panel">
+      <div class="sheet-head"><h2>${t('update.title')}</h2></div>
+      <p class="panel-sub">${t('update.failed', { reason: escapeHtml(reason) })}</p>
+      <div class="result-actions">
+        <button class="btn btn-hot btn-block" data-action="update-install">${t('update.install')}</button>
+        <button class="btn btn-ghost btn-block" data-action="update-later">${t('update.later')}</button>
+      </div>
+    </div>`, true);
+}
+
+/** Show a pending update only when no other window is open and no shell is
+ *  flying. One retry timer at most; "Later" clears the pending update. */
+function presentUpdate(): void {
+  if (!pendingUpdate) return;
+  const flying = !!state && state.phase === 'flying';
+  if (!canPresentUpdate({ screen, overlayOpen: overlayOpen(), paused, resultShown, flying })) {
+    updateTimer.schedule(presentUpdate, 2000);
+    return;
+  }
+  updateTimer.cancel();
+  showUpdateDialog(pendingUpdate);
 }
 
 function checkNativeUpdate(): void {
   if (!nativeBridge()) return;
+  if (state && state.phase === 'flying') {
+    updateTimer.schedule(checkNativeUpdate, 1500);
+    return;
+  }
   void checkForUpdate().then((res) => {
-    if (res.status === 'update' && res.manifest) {
+    if (res.status === 'update' && res.manifest && typeof res.manifest.versionName === 'string' && res.manifest.versionName.trim()) {
       pendingUpdate = res.manifest;
-      showUpdateDialog(res.manifest);
+      presentUpdate();
     }
   });
 }
 
-function showWhatsNew(): void {
-  const items = WHATS_NEW[settings.lang]
-    .map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`)
-    .join('');
-  showOverlay(
-    `
+function presentWebUpdate(): void {
+  if (!pendingWebVersion) return;
+  const flying = !!state && state.phase === 'flying';
+  if (!canPresentUpdate({ screen, overlayOpen: overlayOpen(), paused, resultShown, flying })) {
+    webTimer.schedule(presentWebUpdate, 5000);
+    return;
+  }
+  webTimer.cancel();
+  showOverlay('update', `
     <div class="panel">
-      <div class="sheet-head">
-        <h2>${settings.lang === 'he' ? 'מה חדש ב-Scorch' : 'What\'s new in Scorch'}</h2>
-        <span class="pill amber">v${APP_VERSION}</span>
+      <div class="sheet-head"><h2>${t('update.webReload')}</h2><span class="pill amber"><bdi dir="ltr">v${escapeHtml(pendingWebVersion)}</bdi></span></div>
+      <div class="result-actions">
+        <button class="btn btn-hot btn-block" data-action="web-reload">${t('update.reload')}</button>
+        <button class="btn btn-ghost btn-block" data-action="update-later">${t('update.later')}</button>
       </div>
-      <ul class="howto-list">${items}</ul>
-      <div style="height:14px"></div>
-      <button class="btn btn-primary btn-block" data-action="close-overlay">${t('howto.close')}</button>
-    </div>`,
-    true,
-  );
+    </div>`, true);
 }
 
-/* --------------------------------------------------------------------- boot */
+function checkWebUpdate(): void {
+  if (nativeBridge()) return;
+  fetch(`${import.meta.env.BASE_URL}version.json`, { cache: 'no-store' })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((m: { version?: string } | null) => {
+      if (m && typeof m.version === 'string' && m.version !== APP_VERSION) {
+        pendingWebVersion = m.version;
+        presentWebUpdate();
+      }
+    })
+    .catch(() => {});
+}
 
-// Android back button & background hooks used by the native shell.
-const winHooks = window as unknown as {
-  __scorchBack?: () => boolean;
-  __scorchBackground?: () => void;
-};
+function showWhatsNew(): void {
+  const items = WHATS_NEW[settings.lang].map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`).join('');
+  showOverlay('whatsnew', `
+    <div class="panel">
+      <div class="sheet-head"><h2>${t('whatsnew.title', { v: APP_VERSION })}</h2><span class="pill amber"><bdi dir="ltr">v${APP_VERSION}</bdi></span></div>
+      <p class="panel-sub">${t('whatsnew.sub')}</p>
+      <ul class="howto-list">${items}</ul>
+      <button class="btn btn-primary btn-block" data-action="close-overlay">${t('whatsnew.cta')}</button>
+    </div>`, true);
+}
+
+/* ------------------------------------------------------------------ boot */
+
+const winHooks = window as unknown as { __scorchBack?: () => boolean; __scorchBackground?: () => void };
 winHooks.__scorchBack = () => {
-  if (screen === 'battle') {
-    if (overlayOpen()) {
-      const hasResume = !!overlayEl!.querySelector('[data-action="resume"]');
-      if (paused && hasResume) handleAction('resume', app);
-      else handleAction('close-overlay', app);
-    } else if (!paused && !resultShown) {
+  const action = backAction({ screen, overlay: overlayKind, paused, resultShown, quick: menuPanel === 'quick' });
+  switch (action) {
+    case 'none':
+      return false;
+    case 'quit-menu':
+      handleAction('quit-menu', app);
+      return true;
+    case 'resume':
+      handleAction('resume', app);
+      return true;
+    case 'show-pause':
+      showPause();
+      return true;
+    case 'tutorial-skip':
+      handleAction('tutorial-skip', app);
+      return true;
+    case 'update-later':
+      handleAction('update-later', app);
+      return true;
+    case 'battle-pause':
       handleAction('battle-pause', app);
-    }
-    return true;
+      return true;
+    case 'menu-main':
+      menuPanel = 'main';
+      renderMenu();
+      return true;
+    case 'close-overlay':
+      returnToBattle();
+      return true;
+    default:
+      return false;
   }
-  if (overlayOpen()) {
-    closeOverlay();
-    return true;
-  }
-  if (screen !== 'menu') {
-    renderMenu();
-    return true;
-  }
-  return false;
 };
 winHooks.__scorchBackground = () => {
+  synth.suspend();
+  saveBattle();
   if (screen === 'battle' && state && !paused && !resultShown && state.phase !== 'over') {
     paused = true;
-    showPause();
+    if (overlayKind !== 'update') showPause();
+    lastTurnKey = '';
     syncBattleUi(true);
   }
 };
 
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    winHooks.__scorchBackground?.();
+  } else {
+    synth.resume();
+    checkNativeUpdate();
+    checkWebUpdate();
+  }
+});
+
 applyLang();
 renderMenu();
 window.setTimeout(checkNativeUpdate, 700);
+window.setTimeout(checkWebUpdate, 1200);
+// re-check every 10 minutes while visible (the checks themselves defer mid-shot)
+window.setInterval(() => {
+  if (!document.hidden) {
+    checkNativeUpdate();
+    checkWebUpdate();
+  }
+}, 10 * 60 * 1000);
 try {
-  if (localStorage.getItem('scorch.seenVersion') !== APP_VERSION) {
+  const seen = localStorage.getItem('scorch.seenVersion');
+  if (seen && seen !== APP_VERSION) {
     localStorage.setItem('scorch.seenVersion', APP_VERSION);
     showWhatsNew();
+  } else if (!seen) {
+    localStorage.setItem('scorch.seenVersion', APP_VERSION);
   }
 } catch {
   /* ignore */
 }
 requestAnimationFrame(frame);
 
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
+if (import.meta.env.PROD && 'serviceWorker' in navigator && isSecureContext && !nativeBridge()) {
   window.addEventListener('load', () => {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   });

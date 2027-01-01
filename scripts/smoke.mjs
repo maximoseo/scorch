@@ -1,0 +1,28 @@
+import { launch, base, AFTER as out } from './browser.mjs';
+const errors = [];
+const browser = await launch();
+const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, isMobile: true, hasTouch: true });
+const page = await ctx.newPage();
+page.on('pageerror', (e) => errors.push('pageerror: ' + e.message));
+page.on('console', (m) => { if (m.type() === 'error') errors.push('console: ' + m.text()); });
+await page.goto(base, { waitUntil: 'networkidle' });
+const wn = page.locator('.overlay [data-action="close-overlay"]');
+if (await wn.count()) await wn.first().click();
+await page.click('[data-action="open-quick"]');
+await page.click('[data-action="start-quick"]');
+await page.waitForSelector('#battle-canvas');
+await page.waitForTimeout(2500);
+const gl = await page.evaluate(() => {
+  const c = document.getElementById('battle-canvas');
+  const g = c.getContext('webgl2') || c.getContext('webgl');
+  if (!g) return 'no-webgl-context (renderer owns it)';
+  return 'ok';
+});
+await page.screenshot({ path: `${out}/phone-battle.png` });
+await page.click('[data-action="fire"]');
+await page.waitForTimeout(1200);
+await page.screenshot({ path: `${out}/phone-flight.png` });
+console.log('webgl:', gl);
+console.log('errors:', JSON.stringify(errors, null, 1));
+await browser.close();
+process.exit(errors.length ? 1 : 0);

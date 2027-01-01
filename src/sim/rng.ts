@@ -1,15 +1,36 @@
 export type Rng = () => number;
 
-/** Fast deterministic PRNG (mulberry32). */
-export function makeRng(seed: number): Rng {
+/** Fast deterministic PRNG (mulberry32) with restorable internal state. */
+export interface StatefulRng extends Rng {
+  /** Current internal state; feed to rngFromState to resume the exact stream. */
+  readonly state: number;
+}
+
+export function makeRng(seed: number): StatefulRng {
   let a = seed >>> 0;
-  return () => {
+  const fn = (() => {
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+  }) as StatefulRng;
+  Object.defineProperty(fn, 'state', { get: () => a });
+  return fn;
+}
+
+/** Resume a mulberry32 stream from a previously captured state. */
+export function rngFromState(state: number): StatefulRng {
+  let a = state >>> 0;
+  const fn = (() => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  }) as StatefulRng;
+  Object.defineProperty(fn, 'state', { get: () => a });
+  return fn;
 }
 
 export function randRange(rng: Rng, min: number, max: number): number {

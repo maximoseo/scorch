@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * The Scorch shell: an immersive fullscreen Capacitor WebView plus the native half
- * of the OTA updater that src/platform/updater.ts drives through window.TennisNative.
+ * of the OTA updater that src/platform/updater.ts drives through window.ScorchNative.
  *
  * Update flow (all of it off the main thread until the installer is launched):
  *   1. reject anything that is not an HTTPS URL with a well-formed digest, or whose

@@ -13,6 +13,9 @@ export interface VersionManifest {
   sha256: string;
   signerSha256: string;
   notes: string[];
+  notesHe?: string[];
+  notesEn?: string[];
+  author?: string;
   sizeBytes?: number;
 }
 

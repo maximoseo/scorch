@@ -82,6 +82,10 @@ export function resetCampaignProgress(c: CampaignSave): CampaignSave {
   };
 }
 
+export function damageScrap(damage: number): number {
+  return Math.min(220, Math.round(damage * 0.5));
+}
+
 /** Stars for a cleared stage: 1 for the win, +1 healthy, +1 sharp shooting. */
 export function stageStars(hpPct: number, accuracy: number, turnLimit: number | null, turns: number): number {
   let s = 1;

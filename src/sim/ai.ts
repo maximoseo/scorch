@@ -1,3 +1,4 @@
+import { clearAngle } from './contact';
 import { TANK_CLASSES, type TankClassId } from './tanks';
 import { airstrikeBombs, launchVelocity, predictImpactX, rebound, splitMirv, steerHoming, stepRoller, DEG, barrelTip, clamp, launchSpeed } from './ballistics';
 import { WORLD } from './terrain';
@@ -57,6 +58,7 @@ export function simulateShot(
   weapon: WeaponId,
   target: AiTank,
 ): number {
+  angle = clearAngle(tank, world.terrain, angle);
   const launches: { x: number; y: number; vx: number; vy: number; split?: boolean }[] = weapon === 'airstrike'
     ? airstrikeBombs(predictImpactX(world, { ...tank, angle, power }), tank.facing)
     : [launchVelocity(tank, angle, power, weapon)];
@@ -208,6 +210,7 @@ function simulateGround(
   power: number,
   weapon: WeaponId,
 ): { x: number; y: number } | null {
+  angle = clearAngle(tank, world.terrain, angle);
   const a = clamp(angle, 0, 90) * DEG;
   const sp = launchSpeed(power, weapon);
   const tip = barrelTip(tank, clamp(angle, 0, 90));

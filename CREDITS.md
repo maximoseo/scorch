@@ -23,9 +23,9 @@ stock assets, and no externally-licensed art are used.
 ## 3D models
 
 All five tank classes (`public/tanks/{scout,standard,heavy,artillery,engineer}.glb`)
-are **original procedural geometry** authored for this project in Blender 5.3 via
+are **original procedural geometry** authored for this project in Blender 5.3.1 via
 `scripts/make-tanks.py` (parametric hull, turret, barrel, road wheels and tracks as
-separate named parts, 1,816–2,216 triangles and 179–217 KB each). No third-party models, scans or
+separate named parts, 4,296–4,952 triangles and 320–366 KB each). No third-party models, scans or
 AI-generated meshes are included. The script is reproducible:
 
 ```bash
@@ -36,6 +36,9 @@ blender --background --python scripts/make-tanks.py
 
 - Sky, terrain strata, ridges, props, particles, explosions and the tread texture
   are generated in code at runtime (`src/render/renderer.ts`).
+- Original cloud noise, cutaway layers, gravel and root textures are generated
+  by `src/render/surface.ts`. The animated tread shoes and contact shadows
+  are created by `src/render/runningGear.ts`.
 - All sound is synthesised with the Web Audio API (`src/audio.ts`); there are no
   audio files.
 - UI icons are hand-authored inline SVG (`src/main.ts`).

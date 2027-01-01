@@ -68,6 +68,7 @@ for (let seed = 1; seed <= N; seed++) {
     if (w) classWins[w.cls] = (classWins[w.cls] ?? 0) + 1;
   } else {
     timeouts++;
+    console.error("Timeout", {seed,arena,phase:s.phase,turn:s.turn,tanks:s.tanks.map(({x,y,fallVy,aiDrive})=>({x,y,fallVy,aiDrive}))});
   }
 }
 

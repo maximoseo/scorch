@@ -1,4 +1,7 @@
+import { RunningGear } from './runningGear';
+import { clearAngle } from '../sim/contact';
 import * as THREE from 'three';
+import { cutaway, skyNoise, skyFragment } from './surface';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { ARENAS, type ArenaId } from '../sim/arenas';
 import type { GameEvent, GameState, Projectile, Tank } from '../sim/game';
@@ -84,7 +87,8 @@ class PointCloud {
   }
 
   update(dt: number, wind: number): void {
-    const out: P[] = [];
+    const out = this.list;
+    let count = 0;
     for (const p of this.list) {
       p.life += dt;
       if (p.life >= p.max) continue;
@@ -95,9 +99,9 @@ class PointCloud {
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       p.z += p.vz * dt;
-      out.push(p);
+      out[count++] = p;
     }
-    this.list = out;
+    out.length = count;
     this.n = out.length;
     for (let i = 0; i < this.n; i++) {
       const p = out[i]!;
@@ -159,7 +163,8 @@ class Debris {
   }
 
   update(dt: number, ground: (x: number) => number): void {
-    const out: typeof this.items = [];
+    const out = this.items;
+    let count = 0;
     for (const d of this.items) {
       d.life += dt;
       if (d.life >= d.max) continue;
@@ -182,9 +187,9 @@ class Debris {
         d.vx *= 0.8;
         d.vr = 0;
       }
-      out.push(d);
+      out[count++] = d;
     }
-    this.items = out;
+    out.length = count;
     this.mesh.count = out.length;
     for (let i = 0; i < out.length; i++) {
       const d = out[i]!;
@@ -303,6 +308,11 @@ class TankView {
   private rig = new THREE.Group();
   private barrel: THREE.Object3D | null = null;
   private barrelBaseX = 0;
+  private gear = new RunningGear(this.group);
+  private dents: THREE.Object3D[] = [];
+  private pennant = new THREE.Mesh(new THREE.PlaneGeometry(8,3.5),
+    new THREE.MeshStandardMaterial({side:THREE.DoubleSide, color:0xffb750}));
+  private aerial: THREE.Object3D | null = null;
   private wheels: THREE.Object3D[] = [];
   private readonly tread: THREE.Texture;
   private readonly materials = new Set<THREE.MeshStandardMaterial>();
@@ -440,12 +450,23 @@ class TankView {
         o.receiveShadow = true;
         o.material = Array.isArray(o.material) ? o.material.map(localMaterial) : localMaterial(o.material);
       }
+      if (o.name.startsWith('Dent')) this.dents.push(o);
+      if (o.name === 'Antenna') this.aerial = o;
       if (o.name.startsWith('Wheel')) this.wheels.push(o);
       if (o.name === 'Barrel') {
         this.barrel = o;
         this.barrelBaseX = o.position.x;
       }
     });
+    if (this.aerial) {
+      const pole = this.aerial as THREE.Mesh;
+      pole.geometry.computeBoundingBox();
+      this.pennant.geometry.translate(4,-1.75,0);
+      this.pennant.position.y = pole.geometry.boundingBox!.max.y;
+      this.pennant.material.color.copy(team);
+      this.materials.add(this.pennant.material);
+      pole.add(this.pennant);
+    }
     this.rig.add(clone);
     if (this.dead) this.applyWreck();
   }
@@ -489,18 +510,38 @@ class TankView {
     this.barTex.needsUpdate = true;
   }
 
+  land(): void {
+    this.susp = 2.5;
+    this.suspV = -28;
+  }
+
   kick(): void {
     this.recoil = 7;
     this.suspV -= 26;
   }
 
-  update(dt: number, time: number, active: boolean, alpha: number, name: string): void {
+  update(dt: number, time: number, active: boolean, alpha: number, name: string, state: GameState, reduce: boolean): void {
     const t = this.tank;
-    const lerp = t.alive && (t.driveVel || t.fallVy !== null) ? alpha : 1;
-    this.group.position.set(t.prevX + (t.x - t.prevX) * lerp, Y(t.prevY + (t.y - t.prevY) * lerp), 0);
+    const dx = t.x - this.wheelX;
+    this.wheelX = t.x;
+    this.gear.update(t, state.terrain, dx);
+    // Keep collision-driven gear current, but present the moving rig between
+    // fixed samples. Stationary tanks snap to freshly reshaped ground.
+    const x = t.prevX + (t.x - t.prevX) * alpha;
+    const y = t.prevY + (t.y - t.prevY) * alpha;
+    const height = t.fallVy !== null ? Math.min(t.y, y) : t.prevX !== t.x ? y : t.y;
+    this.group.position.set(x, Y(height), 0);
     this.group.rotation.y = t.facing === 1 ? 0 : Math.PI;
     this.rig.rotation.z = -t.tilt * t.facing;
-
+    for (const dent of this.dents) dent.visible = t.hp < t.maxHp*0.65;
+    if (this.aerial) this.aerial.rotation.z = reduce ? 0 : 0.13 + Math.sin(time*6+t.id)*0.048
+      + t.facing*(t.driveVel*0.002-state.wind*0.016) + this.susp*0.08;
+    const wind = state.wind*t.facing;
+    const direction = Math.sign(wind) || 1;
+    this.pennant.scale.x = direction*Math.min(1,0.33+Math.abs(wind)/8);
+    this.pennant.rotation.z = -direction*0.65/(1+Math.abs(wind)) + (reduce ? 0 : Math.sin(time*9)*0.12);
+    const minAngle = clearAngle(t,state.terrain,0);
+    if (!t.alive && this.barrel) this.barrel.rotation.z = minAngle*Math.PI/180 - this.rig.rotation.z;
     if (!t.alive) {
       if (!this.dead) {
         this.dead = true;
@@ -518,14 +559,14 @@ class TankView {
     const target = 0;
     this.suspV += (target - this.susp) * 90 * dt - this.suspV * 8 * dt;
     this.susp += this.suspV * dt;
-    const idle = Math.sin(time * 22 + t.id * 3) * 0.35;
-    this.rig.position.set(-this.recoil * 0.48, this.susp + idle, 0);
+    const idle = 0.14 + Math.sin(time * 22 + t.id * 3) * 0.14;
+    this.rig.position.set(0, reduce ? 0 : Math.max(0,this.susp) + idle, 0);
 
     // turret/barrel ease into place
     const want = t.angle;
-    this.visAngle += (want - this.visAngle) * Math.min(1, dt * 12);
+    this.visAngle = Math.max(minAngle, reduce ? want : this.visAngle+(want-this.visAngle)*Math.min(1,dt*12));
     if (this.barrel) {
-      this.recoil = Math.max(0, this.recoil - dt * 34);
+      this.recoil = reduce ? 0 : Math.max(0, this.recoil - dt * 34);
       // Elevation is measured from the horizon, including on a slope.
       const pitch = (this.visAngle * Math.PI) / 180 - this.rig.rotation.z;
       this.barrel.rotation.z = pitch;
@@ -534,21 +575,26 @@ class TankView {
     }
 
     // wheels + tracks roll with movement
-    const dx = t.x - this.wheelX;
-    this.wheelX = t.x;
     this.wheelSpin += t.facing * dx / 6;
-    for (const w of this.wheels) w.rotation.z = -this.wheelSpin;
+    for (const w of this.wheels) {
+      w.rotation.z = -this.wheelSpin;
+      // The side view fully occludes the far bank.
+      w.visible = w.position.z * t.facing > 0;
+    }
     this.tread.offset.x = -this.wheelSpin * 0.16;
 
     this.marker.position.x = -Math.max(0, this.visAngle - 62) * 0.68;
-    this.marker.position.y = this.bar.position.y - 18 + Math.sin(time * 3 + t.id) * 1.5;
-    this.marker.rotation.y = time * 0.8;
+    this.marker.position.y = this.bar.position.y - 18 + (reduce ? 0 : Math.sin(time * 3 + t.id) * 1.5);
+    this.marker.rotation.y = reduce ? 0 : time * 0.8;
     (this.bar.material as THREE.SpriteMaterial).opacity = active ? 1 : 0.82;
 
   }
 
   dispose(): void {
     this.disposed = true;
+    this.gear.dispose();
+    this.pennant.geometry.dispose();
+    if (!this.aerial) this.pennant.material.dispose();
     this.clearRig();
     this.marker.geometry.dispose(); // outline shares this geometry
     this.marker.traverse(o => { if (o instanceof THREE.Mesh) o.material.dispose(); });
@@ -588,6 +634,14 @@ class ProjectileView {
     this.trailGeo.setAttribute('position', new THREE.BufferAttribute(this.trailPos, 3));
     this.trail = new THREE.Line(this.trailGeo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.5 }));
     this.trail.frustumCulled = false;
+  }
+
+  dispose(): void {
+    this.body.geometry.dispose();
+    (this.body.material as THREE.Material).dispose();
+    this.glow.material.dispose();
+    this.trailGeo.dispose();
+    (this.trail.material as THREE.Material).dispose();
   }
 
   update(p: Projectile, alpha: number): void {
@@ -673,6 +727,8 @@ export class Renderer {
   private debris: Debris;
   private effects: Effect[] = [];
   private tankViews = new Map<number, TankView>();
+  private readonly activeIds = new Set<number>();
+  private readonly visibleShots: Projectile[] = [];
   private projViews = new Map<number, ProjectileView>();
   private tread: THREE.Texture;
 
@@ -689,10 +745,12 @@ export class Renderer {
   private ridgeMeshes: Array<{ mesh: THREE.Mesh; z: number; par: number }> = [];
   private skyLife = new THREE.Group();
   private planeX = 0;
+  private cloudField = skyNoise();
   private sky: THREE.Mesh | null = null;
   private key: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private hemi: THREE.HemisphereLight;
+  private guideCache = {tank:-1, angle:0, power:0, weapon:'', facing:0, x:0, y:0, wind:0, dot:0, bonus:false};
   private aimEdge: AimDots;
   private aimFill: AimDots;
   private lastTrailLine: THREE.Line;
@@ -701,6 +759,8 @@ export class Renderer {
   private seed = 1;
   private time = 0;
   private lastNow = 0;
+  private shadowTime = -1;
+  private lastShadowAngle = -1;
   private shake = 0;
   private flash = 0;
   private flashMesh: THREE.Mesh;
@@ -716,6 +776,23 @@ export class Renderer {
   private impactX = 0;
   private impactY = 0;
   private lastTurn = 0;
+  private intro = 0;
+  private resized = false;
+  private pinned = false;
+  private dragging = false;
+  private reduced = false;
+
+  toggleMap(): boolean {
+    this.resetView();
+    this.intro = 0;
+    this.pinned = !this.pinned;
+    return this.pinned;
+  }
+
+  aimWide(active:boolean): void {
+    this.dragging = active;
+    if (active) this.resetView();
+  }
 
   private spawnXs: number[] = [];
   private hudTop = 0;
@@ -780,7 +857,7 @@ export class Renderer {
     this.scene.add(this.aimEdge.points, this.aimFill.points);
     this.lastTrailLine = new THREE.Line(
       new THREE.BufferGeometry(),
-      new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.16 }),
+      new THREE.LineBasicMaterial({ color: '#bbf5ff', transparent: true, opacity: 0.64 }),
     );
     this.lastTrailLine.geometry.setAttribute('position',
       new THREE.BufferAttribute(new Float32Array(140 * 3), 3).setUsage(THREE.DynamicDrawUsage));
@@ -795,6 +872,7 @@ export class Renderer {
 
   resize(): void {
     const rect = this.canvas.getBoundingClientRect();
+    this.resized ||= this.cssW !== rect.width || this.cssH !== rect.height;
     this.cssW = Math.max(1, rect.width);
     this.cssH = Math.max(1, rect.height);
     this.dpr = Math.min(this.quality === 'low' ? 1 : this.quality === 'medium' ? 1.5 : 2, window.devicePixelRatio || 1);
@@ -869,54 +947,12 @@ export class Renderer {
         c2: { value: hex(a.sky[2]) }, c3: { value: hex(a.sky[3]) },
         sun: { value: hex(a.sun) }, sunPos: { value: new THREE.Vector2(a.sunX, a.sunY) },
         night: { value: this.arena === 'city' ? 1 : 0 },
+        pan: {value:0}, drift: {value:0}, clouds: {value:this.cloudField},
         aspect: { value: this.cssW / this.cssH },
       },
       // screen-space quad: uv 0..1 maps exactly to the screen at any zoom/orientation
       vertexShader: `varying vec2 vUv; void main(){ vUv=uv; gl_Position=vec4(position.xy,1.0,1.0); }`,
-      fragmentShader: `
-        varying vec2 vUv; uniform vec3 c0,c1,c2,c3,sun; uniform vec2 sunPos; uniform float night; uniform float aspect;
-        float hash(vec2 p){ return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453); }
-        float noise(vec2 p){ vec2 i=floor(p); vec2 f=fract(p); f=f*f*(3.0-2.0*f);
-          return mix(mix(hash(i),hash(i+vec2(1,0)),f.x), mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x), f.y); }
-        float fbm(vec2 p){ return 0.6*noise(p)+0.3*noise(p*2.1)+0.1*noise(p*4.3); }
-        void main(){
-          float t = 1.0 - vUv.y;
-          vec3 col = t<0.4 ? mix(c0,c1,t/0.4) : t<0.72 ? mix(c1,c2,(t-0.4)/0.32) : mix(c2,c3,(t-0.72)/0.28);
-          // aspect-correct so the sun is a circle and clouds keep proportions
-          vec2 p = vUv*vec2(aspect,1.0);
-          vec2 sp = vec2(sunPos.x, 1.0-sunPos.y)*vec2(aspect,1.0);
-          float d = distance(p,sp);
-          // glow kept tight around the sun so the sky palette stays saturated
-          col += sun * (0.4*exp(-d*5.5) + 0.06*exp(-d*3.0));
-          float disc = smoothstep(0.055, 0.04, d);
-          col = mix(col, sun*1.3 + 0.15, disc);
-          // long thin cloud bands, noise stretched horizontally, lit lower edge
-          float cn = fbm(vUv*vec2(aspect*1.3, 9.0) + vec2(3.0, 0.0));
-          float c1 = 0.30 + cn*0.035;
-          float c2 = 0.46 + cn*0.045;
-          float c3 = 0.60 + cn*0.035;
-          // low-frequency gaps along x break the bands into separate long clouds
-          float g1 = smoothstep(0.34,0.6, noise(vec2(vUv.x*aspect*1.2+1.0, 0.5)));
-          float g2 = smoothstep(0.40,0.66, noise(vec2(vUv.x*aspect*0.9+5.0, 1.5)));
-          float g3 = smoothstep(0.34,0.6, noise(vec2(vUv.x*aspect*1.4+9.0, 2.5)));
-          float b1 = smoothstep(0.024,0.0,abs(t-c1))*g1;
-          float b2 = smoothstep(0.030,0.0,abs(t-c2))*g2;
-          float b3 = smoothstep(0.022,0.0,abs(t-c3))*g3;
-          float band = max(b1, max(b2, b3));
-          vec3 cloudCol = mix(col, sun, 0.5) + (night>0.5 ? -0.04 : 0.12);
-          col = mix(col, cloudCol, band*0.8);
-          float edge = (smoothstep(0.0,0.012,t-c1)*smoothstep(0.05,0.012,t-c1))*g1
-                     + (smoothstep(0.0,0.014,t-c2)*smoothstep(0.06,0.014,t-c2))*g2
-                     + (smoothstep(0.0,0.012,t-c3)*smoothstep(0.05,0.012,t-c3))*g3;
-          col += sun * edge * (night>0.5 ? 0.05 : 0.14);
-          if (night>0.5) {
-            vec2 g = floor(vUv*vec2(220.0,120.0));
-            float s = step(0.992, hash(g));
-            col += vec3(s)*0.7*smoothstep(0.5,0.0,t);
-          }
-          gl_FragColor = vec4(col,1.0);
-          #include <colorspace_fragment>
-        }`,
+      fragmentShader: skyFragment,
     });
     this.sky = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), skyMat);
     this.sky.frustumCulled = false;
@@ -931,30 +967,30 @@ export class Renderer {
       return x - Math.floor(x);
     };
     const ridge = (z: number, amp: number, color: string, phase: number, par: number) => {
-      const N = 56;
+      const N = 240;
       // foot reaches far below any valley so no sky shows under the ridge
-      const offsets = [0, 6, 40, 120, 2000];
+      const offsets = [0, 2, 32, 118, 2000];
       const rows = offsets.length;
       const crest: number[] = [];
       const xs: number[] = [];
       for (let i = 0; i <= N; i++) {
         xs.push(-600 + (i / N) * (WORLD.w + 1200));
-        crest.push(Math.sin(i * 0.42 + phase) * amp * 0.6 + Math.sin(i * 0.17 + phase * 2) * amp * 0.5 + rnd(i + phase * 10) * amp * 0.25);
+        crest.push(Math.sin(i * 0.09 + phase) * amp * 0.46 + Math.sin(i * 0.037 + phase * 2) * amp * 0.4 + Math.sin(i*0.29+phase)*amp*0.13 + rnd(i + phase * 10) * amp * 0.085);
       }
       const pos = new Float32Array((N + 1) * rows * 3);
       const col = new Float32Array((N + 1) * rows * 3);
       const idx: number[] = [];
-      const baseC = hex(color);
+      const baseC = hex(color).lerp(hex(a.fog), (par - 0.02)*2.4);
       // thin rim tinted from the arena (not a thick white outline), fades to face
-      const litC = baseC.clone().lerp(hex(a.rim), 0.5);
+      const litC = baseC.clone().lerp(hex(a.rim), this.arena === 'snow' ? 0.55 : 0.12);
       const fogC = hex(a.fog);
       const black = new THREE.Color('#000000');
       for (let i = 0; i <= N; i++) {
         // wide irregular facets (runs of ~3 columns), faded out toward the foot
-        const facetBase = 1 + (rnd(Math.floor(i / 3) + phase * 20) - 0.5) * 0.18;
+        const facetBase = 1 + (rnd(Math.floor(i / 3) + phase * 20) - 0.5) * 0.55;
         for (let r = 0; r < rows; r++) {
           const v = (i * rows + r) * 3;
-          pos[v] = xs[i]!;
+          pos[v] = xs[i]! + offsets[r]! * 0.14;
           pos[v + 1] = crest[i]! - offsets[r]!; // local: crest 0, foot negative
           pos[v + 2] = 0;
           const depth = offsets[r]!;
@@ -1107,11 +1143,12 @@ export class Renderer {
       g.add(glow);
       return g;
     };
+    let detailSeed = 1700;
     const rock = () => {
       const g = new THREE.Group();
-      const r = new THREE.Mesh(new THREE.IcosahedronGeometry(3 + rnd(Math.random() * 99) * 4, 0), std(a.strata[2]));
+      const r = new THREE.Mesh(new THREE.IcosahedronGeometry(3 + rnd(rnd(detailSeed++) * 99) * 4, 0), std(a.strata[2]));
       r.position.y = 2;
-      r.rotation.set(Math.random(), Math.random(), Math.random());
+      r.rotation.set(rnd(detailSeed++), rnd(detailSeed++), rnd(detailSeed++));
       g.add(r);
       return g;
     };
@@ -1119,9 +1156,9 @@ export class Renderer {
       const g = new THREE.Group();
       const m = std(a.prop === 'pine' ? '#3a5a48' : '#7a6a3a');
       for (let k = 0; k < 4; k++) {
-        const c = new THREE.Mesh(new THREE.ConeGeometry(1.6, 5 + Math.random() * 3, 5), m);
-        c.position.set(-2 + k * 1.4, 2.5, (Math.random() - 0.5) * 2);
-        c.rotation.z = (Math.random() - 0.5) * 0.4;
+        const c = new THREE.Mesh(new THREE.ConeGeometry(1.6, 5 + rnd(detailSeed++) * 3, 5), m);
+        c.position.set(-2 + k * 1.4, 2.5, (rnd(detailSeed++) - 0.5) * 2);
+        c.rotation.z = (rnd(detailSeed++) - 0.5) * 0.4;
         g.add(c);
       }
       return g;
@@ -1146,7 +1183,7 @@ export class Renderer {
     for (let i = 0; i < 13; i++) {
       const x = 30 + rnd(i * 3 + 50) * (WORLD.w - 60);
       if (!clearOfSpawns(x)) continue;
-      const z = -30 - rnd(i + 2) * 70;
+      const z = -12 - rnd(i + 2) * 28;
       const h = 18 + rnd(i + 9) * 26;
       const g =
         a.prop === 'cactus' ? cactus(h) :
@@ -1197,7 +1234,8 @@ export class Renderer {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setIndex(idx);
     geo.computeVertexNormals();
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0, fog: false });
+    geo.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(cols*rows*2), 2));
+    const mat = new THREE.MeshBasicMaterial({vertexColors:true, map:cutaway(this.seed), fog:false});
     this.terrainMesh = new THREE.Mesh(geo, mat);
     // cut-away face must NOT catch the tank shadow (no dark smear down the soil)
     this.terrainMesh.receiveShadow = false;
@@ -1248,7 +1286,7 @@ export class Renderer {
     this.detail.add(this.stones);
     // thin strata lines
     const cols = SAMPLES + 2;
-    for (const offset of [45, 95, 170]) {
+    for (const offset of [32, 84, 165]) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cols * 3), 3));
       const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: hex(a.strata[2]).multiplyScalar(0.7), transparent: true, opacity: 0.5, fog: false }));
@@ -1309,7 +1347,7 @@ export class Renderer {
       const pos = line.geometry.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < cols; i++) {
         const j = sampleIndex(i);
-        pos.setXYZ(i, columnX(i), Y(Math.max(this.origH[j]! + offset, t.h[j]! + 2)), 0.8);
+        pos.setXYZ(i, columnX(i), Y(t.h[j]! + offset + 4*Math.sin(i*0.095+offset)), 0.8);
       }
       pos.needsUpdate = true;
     }
@@ -1335,7 +1373,7 @@ export class Renderer {
     if (!this.terrainGeo || !this.terrainMesh || !this.terrainTop || !this.rim) return;
     const t = state.terrain;
     for (const prop of this.props.children) {
-      prop.position.y = Y(t.y(prop.position.x));
+      prop.position.y = Y(t.y(prop.position.x)+2);
       prop.visible = !state.tanks.some(tk => tk.alive && Math.abs(tk.x - prop.position.x) < 48);
     }
     // Camera motion does not change the terrain. Rebuild only on deformation.
@@ -1347,30 +1385,39 @@ export class Renderer {
     const rock = hex(a.strata[2]).multiplyScalar(0.8);
     const exposed = hex(a.strata[1]).lerp(hex(a.strata[3]), 0.16);
     const lip = exposed.clone().lerp(top, 0.34);
+    const uv = this.terrainMesh.geometry.attributes.uv as THREE.BufferAttribute;
+    const ash = hex(a.strata[3]).multiplyScalar(0.42);
     const topPos = this.terrainTop.geometry.attributes.position as THREE.BufferAttribute;
     const topCol = this.terrainTop.geometry.attributes.color as THREE.BufferAttribute;
     const light = new THREE.Color(), shadow = new THREE.Color(), face = new THREE.Color();
+    const heights = new Float32Array(rows);
+    const colors = [light, shadow, face, earth, rock, rock, rock, rock];
     for (let i = 0; i < cols; i++) {
       const j = sampleIndex(i);
       const x = columnX(i);
       const surf = t.h[j]!;
       // Feather only the soil thickness and colour. The mesh, cap and rim
       // all follow the unfiltered collision samples, including steep cuts.
-      const cut = soilExposure(t.h, this.origH, j);
-      const base = Math.min(surf, this.origH[j]!);
-      const soilY = surf + 18 - 15 * cut;
-      const earthY = Math.max(soilY + 6, base + 70);
-      // Duplicate the boundaries so adjacent layers share an exact edge.
-      const heights = [surf, soilY, soilY, earthY, earthY, Math.max(earthY + 1, base + 180),
-        Math.max(earthY + 2, base + 420), WORLD.h + 1200];
-      light.lerpColors(top, lip, cut);
-      shadow.lerpColors(top, exposed, cut);
-      face.lerpColors(earth, exposed, cut).multiplyScalar(1 + 0.22 * cut);
-      const colors = [light, shadow, face, earth, rock, rock, rock, rock];
+      const cut = Math.max(soilExposure(t.h,this.origH,j),t.scorch[j]*0.8);
+      const hollow = Math.max(0,surf - (t.h[Math.max(j-18,0)]+t.h[Math.min(j+18,t.cols-1)])*0.5);
+      const shade = 1 - Math.min(0.52,hollow/50);
+      const sand = 14 + 3*Math.sin(x*.09) + 2*Math.sin(x*.37);
+      heights[0] = surf;
+      heights[1] = surf + 2;
+      heights[2] = surf + sand*(1-0.6*cut);
+      heights[3] = heights[2]+8;
+      heights[4] = surf+86+12*Math.sin(x*.035)+4*Math.sin(x*.18);
+      heights[5] = surf+170;
+      heights[6] = surf+420;
+      heights[7] = WORLD.h+2200;
+      light.lerpColors(top, lip, cut).multiplyScalar(1.45*shade);
+      shadow.lerpColors(top, ash, cut).multiplyScalar(shade);
+      face.lerpColors(top, exposed, cut).multiplyScalar(0.72*shade);
       for (let r = 0; r < rows; r++) {
         const v = (i * rows + r) * 3;
         pos[v] = x;
         pos[v + 1] = Y(heights[r]!);
+        uv.setXY(i*rows+r, x/505, 1-Math.min(1,(heights[r]-surf)/490));
         colors[r]!.toArray(col, v);
       }
       for (let side = 0; side < 2; side++) {
@@ -1380,7 +1427,7 @@ export class Renderer {
     }
     (this.terrainMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.terrainMesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
-    this.terrainMesh.geometry.computeVertexNormals();
+    uv.needsUpdate = true;
 
     topPos.needsUpdate = true;
     topCol.needsUpdate = true;
@@ -1545,6 +1592,11 @@ export class Renderer {
           this.emberBurst(ev.x, ev.y, 8);
           break;
         case 'fall':
+          this.tankViews.get(ev.tankId)?.land();
+          for (let i=0;i<10;i++) this.soft.emit({
+            x:ev.x+(Math.random()-.5)*40,y:ev.y-2,z:20,vx:(i%2?-1:1)*42,vy:-12-Math.random()*24,vz:0,
+            life:0,max:0.42,size:9,r:0.84,g:0.61,b:0.4,grav:-6,drag:1,grow:3,
+          });
           this.debris.burst(ev.x, ev.y, 8, 120, hex('#8a6a58'));
           break;
         case 'bridge': {
@@ -1721,6 +1773,7 @@ export class Renderer {
   }
 
   zoom(factor: number): void {
+    this.intro = 0;
     this.userZoom = Math.max(0.5, Math.min(3, this.userZoom * factor));
   }
 
@@ -1802,6 +1855,11 @@ export class Renderer {
     let centerY = cur.y - 47 * size;
     const changed = this.lastTurn !== state.turn;
     this.lastTurn = state.turn;
+    if (changed) {
+      this.intro = this.reduced ? 0 : 1.55;
+      this.resetView();
+      this.impactZoom = 0;
+    } else if (!this.reduced) this.intro = Math.max(0,this.intro-dt);
 
     // Fit the whole vertical interval inside the *uncovered* part of the screen.
     // Use the live shell and a single anchor so a distant shooter can't drag
@@ -1819,26 +1877,34 @@ export class Renderer {
       Math.abs(t.x - x) < Math.abs(near.x - x) ? t : near, cur);
     const p = state.projectile ?? state.extra[0];
     const landing = state.phase === 'flying' && p && p.vy > 0;
-    if (this.impactZoom > 0) {
+    if (this.impactZoom > 0 && !this.reduced) {
       // Include newly wrecked tanks. Keep the impact framed through the blast.
       framePair(this.impactX, this.impactY, nearest(this.impactX, state.tanks), true);
       // Slow motion can outlast the zoom timer. Don't cut back to the old
       // shooter for a handful of frames before handing over the turn.
       this.impactZoom = Math.max(state.phase === 'between' ? 0.01 : 0, this.impactZoom - dt);
-    } else if (state.phase === 'flying' && p) {
+    } else if (state.phase === 'flying' && p && !this.reduced) {
       const anchor = landing ? nearest(p.x + p.vx * 0.18, state.tanks.filter(t => t.alive)) : cur;
       framePair(p.x, p.y, anchor, false);
     } else {
-      const foe = state.tanks.filter(t => t.alive && t.team !== cur.team)
-        .sort((a, b) => Math.abs(a.x - cur.x) - Math.abs(b.x - cur.x))[0];
-      if (foe && (Math.abs(cur.x - foe.x) + 150) * targetScale < this.cssW &&
-          (Math.abs(cur.y - foe.y) + 146) * targetScale < freeH) {
-        tx = (cur.x + foe.x) / 2;
-        centerY = (cur.y + foe.y) / 2 - 42;
+      let left = cur.x, right = cur.x, top = cur.y-110*size, bottom = cur.y+22;
+      for (const tank of state.tanks) {
+        if (!tank.alive) continue;
+        left = Math.min(left,tank.x);
+        right = Math.max(right,tank.x);
+        top = Math.min(top,tank.y-110*TANK_CLASSES[tank.cls].size);
+        bottom = Math.max(bottom,tank.y+22);
+      }
+      const fit = Math.min(this.cssW/(right-left+122),freeH/(bottom-top+20));
+      if (this.intro > 0 || this.reduced || this.dragging || this.pinned || fit >= targetScale) {
+        tx = (left+right)/2;
+        centerY = (top+bottom)/2;
+        targetScale = Math.min(targetScale,fit);
       }
     }
     targetScale = Math.max(0.32, Math.min(4, targetScale * this.userZoom));
-    const k = changed ? 1 : 1 - Math.exp(-dt * (landing || this.impactZoom > 0 ? 14 : 8));
+    const k = changed || this.resized || this.reduced ? 1 : 1 - Math.exp(-dt * (landing || this.impactZoom > 0 ? 14 : 8));
+    this.resized = false;
     this.scale += (targetScale - this.scale) * k;
     const viewH = this.cssH / this.scale;
     const ty = centerY - (midY - this.cssH / 2) / this.scale;
@@ -1859,9 +1925,9 @@ export class Renderer {
     const visH = this.cssH / this.scale;
     const rdist = visH / (2 * TAN_HALF);
     // ridges a little lower while aiming so the barrel/aim dots stand on sky
-    const lift = state.phase === 'flying' ? 0.12 : 0.05;
+    const lift = state.phase === 'flying' ? 0.08 : 0.014;
     for (const r of this.ridgeMeshes) {
-      r.mesh.position.y = -this.fy + lift * visH * ((rdist - r.z) / rdist);
+      r.mesh.position.y = -this.fy + (lift + r.par * 0.62) * visH * ((rdist - r.z) / rdist);
       r.mesh.position.x = this.fx * r.par;
     }
     this.flashMesh.position.set(this.fx, Y(this.fy), dist - 10);
@@ -1874,18 +1940,27 @@ export class Renderer {
     const dt = this.lastNow ? Math.min(0.05, now - this.lastNow) : 0.016;
     this.lastNow = now;
     this.time += dt;
-    const reduce = !!opts.reduceMotion;
+    const reduce = this.reduced = !!opts.reduceMotion;
 
     // auto quality from frame time
     this.frameAvg = this.frameAvg * 0.95 + (dt * 1000) * 0.05;
     if (this.frameAvg > 26 && this.quality === 'high') this.setQuality('medium');
     else if (this.frameAvg > 34 && this.quality === 'medium') this.setQuality('low');
 
-    if (reduce) this.shake = 0;
+    if (reduce) { this.shake = 0; this.impactZoom = 0; }
     this.syncTerrain(state);
     this.syncBridgesLava(state);
     this.syncFieldObjects(state);
+    const viewportChanged = this.resized;
+    const lightX = this.key.position.x, targetY = this.key.target.position.y;
     this.updateCamera(state, dt);
+    // Both light and target follow fx. Only the target follows fy.
+    const lightMoved = lightX !== this.key.position.x || targetY !== this.key.target.position.y;
+    if (this.sky) {
+      const u = (this.sky.material as THREE.ShaderMaterial).uniforms;
+      u.pan.value = this.fx * 0.000016;
+      if (!reduce) u.drift.value -= dt * state.wind * 0.00008;
+    }
     const curT = state.tanks[state.order[state.turnIndex]!]!;
     this.lastCur = { x: curT.x, y: curT.y, size: TANK_CLASSES[curT.cls].size };
 
@@ -1898,7 +1973,9 @@ export class Renderer {
         this.tankViews.set(t.id, v);
         this.scene.add(v.group);
       }
-      v.update(dt, this.time, t.id === curId && state.phase !== 'over', opts.alpha ?? 1, nameFor(t));
+      v.update(dt, this.time, t.id === curId && state.phase !== 'over', opts.alpha ?? 1, nameFor(t), state, reduce);
+      if (!reduce && t.alive && t.hp/t.maxHp < 0.22 && Math.random() < dt*1.3)
+        this.sparkBurst(t.x-t.facing*13,t.y-17,'#ffa047',3,60);
       // damage smoke
       if (t.alive && t.hp / t.maxHp < 0.35 && Math.random() < 0.3) {
         this.soft.emit({
@@ -1923,8 +2000,10 @@ export class Renderer {
     }
 
     // projectiles
-    const active = new Set<number>();
-    const list: Projectile[] = [];
+    const active = this.activeIds;
+    active.clear();
+    const list = this.visibleShots;
+    list.length = 0;
     if (state.projectile) list.push(state.projectile);
     for (const p of state.extra) list.push(p);
     const alpha = opts.alpha ?? 1;
@@ -1947,6 +2026,7 @@ export class Renderer {
     for (const [id, v] of this.projViews) {
       if (!active.has(id)) {
         this.scene.remove(v.group, v.trail);
+        v.dispose();
         this.projViews.delete(id);
       }
     }
@@ -1956,14 +2036,14 @@ export class Renderer {
 
     // fires
     this.drawFires(state);
-    this.ambientParticles(state);
+    if (!reduce) this.ambientParticles(state);
     // drift the plane and bob the birds
-    this.planeX += dt * 26;
+    if (!reduce) this.planeX += dt * 26;
     if (this.planeX > WORLD.w + 300) this.planeX = -300;
     const plane = this.skyLife.getObjectByName('plane');
     if (plane) plane.position.x = this.planeX;
     for (const b of this.skyLife.children) {
-      if (b.name === 'bird') {
+      if (!reduce && b.name === 'bird') {
         b.position.x += dt * 14;
         if (b.position.x > WORLD.w + 200) b.position.x = -200;
         b.position.y += Math.sin(this.time * 3 + (b.userData.ph as number)) * dt * 6;
@@ -1980,6 +2060,16 @@ export class Renderer {
     (this.flashMesh.material as THREE.MeshBasicMaterial).opacity = reduce ? 0 : Math.min(0.22, this.flash);
     if (reduce) this.shake = 0;
 
+    // Static lighting can reuse the shadow texture while only the sky,
+    // flag and particles move. Also refresh when an async rig replaces its proxy.
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = viewportChanged || lightMoved || !this.key.shadow.map ||
+      state.phase !== 'aim' || !!curT.driveVel ||
+      !!state.terrain.loose || this.lastShadowAngle !== curT.angle || this.time - this.shadowTime > 0.24;
+    if (this.renderer.shadowMap.needsUpdate) {
+      this.shadowTime = this.time;
+      this.lastShadowAngle = curT.angle;
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1987,15 +2077,23 @@ export class Renderer {
     const t = state.tanks[state.order[state.turnIndex]!]!;
     const show = enabled && state.phase === 'aim' && t.human && t.weapon !== 'shield' && t.weapon !== 'emp';
     if (show) {
+      const dot = Math.min(2.6,Math.max(1,this.cssH/480 / this.scale));
+      const old = this.guideCache;
+      if (old.tank===t.id && old.angle===t.angle && old.power===t.power && old.weapon===t.weapon &&
+          old.facing===t.facing && old.x===t.x && old.y===t.y && old.wind===state.wind &&
+          old.bonus===!!t.rangeBonus && Math.abs(old.dot-dot)<0.025 && !state.terrain.loose) return;
+      old.tank=t.id; old.angle=t.angle; old.power=t.power; old.weapon=t.weapon; old.facing=t.facing;
+      old.x=t.x; old.y=t.y; old.wind=state.wind; old.dot=dot; old.bonus=!!t.rangeBonus;
       const size = TANK_CLASSES[t.cls].size;
       const plate = t.y - (t.cls === 'artillery' ? 94 : 80) * size;
       const arc = previewArc(state).filter(p => {
         if (Math.abs(p.x - t.x) < 42 * size && Math.abs(p.y - plate) < 23 * size) return false;
         return Math.hypot(p.x - t.x, p.y - t.y + 22) > (t.cls === 'artillery' ? 54 : 40) * size;
       });
-      this.aimEdge.set(arc, 13);
-      this.aimFill.set(arc, 8);
+      this.aimEdge.set(arc, 14*dot);
+      this.aimFill.set(arc, 9*dot);
     } else {
+      this.guideCache.tank=-1;
       this.aimEdge.hide();
       this.aimFill.hide();
     }
@@ -2045,7 +2143,7 @@ export class Renderer {
   }
 
   private updateEffects(dt: number, state: GameState): void {
-    const keep: Effect[] = [];
+    let count = 0;
     for (const e of this.effects) {
       e.life += dt;
       const t = e.life / e.max;
@@ -2069,9 +2167,9 @@ export class Renderer {
         e.obj.position.y += dt * 42;
         (e.obj as THREE.Sprite).material.opacity = 1 - t * t;
       }
-      keep.push(e);
+      this.effects[count++] = e;
     }
-    this.effects = keep;
+    this.effects.length = count;
   }
 
   dispose(): void {
@@ -2093,6 +2191,7 @@ export class Renderer {
       }
     });
     this.tread.dispose();
+    this.cloudField.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
   }

@@ -36,12 +36,14 @@ PAINT = mat("Paint", (0.8, 0.8, 0.8), 0.2, 0.42)
 PAINT_LIGHT = mat("PaintLight", (0.95, 0.95, 0.95), 0.2, 0.38)
 PAINT_DARK = mat("PaintDark", (0.3, 0.3, 0.3), 0.2, 0.55)
 STRIPE = mat("Stripe", (0.9, 0.9, 0.9), 0.1, 0.4)
-TRACK = mat("Track", (0.10, 0.10, 0.11), 0.4, 0.75)
+TRACK = mat("Track", (0.038, 0.033, 0.032), 0.4, 0.75)
 LINK = mat("Link", (0.22, 0.22, 0.24), 0.6, 0.5)
-WHEEL = mat("Wheel", (0.20, 0.20, 0.22), 0.5, 0.45)
+WHEEL = mat("Wheel", (0.36, 0.33, 0.29), 0.5, 0.45)
 RUBBER = mat("Rubber", (0.06, 0.06, 0.07), 0.1, 0.9)
 BARREL = mat("Barrel", (0.52, 0.50, 0.47), 0.85, 0.32)
 DETAIL = mat("Detail", (0.12, 0.12, 0.13), 0.4, 0.6)
+DUST = mat("Mud", (0.21, 0.115, 0.064), 0.06, 0.94)
+STEEL = mat("Scuff", (0.64, 0.58, 0.49), 0.58, 0.36)
 DECAL = mat("Decal", (0.95, 0.95, 0.95), 0.0, 0.5)
 
 
@@ -105,27 +107,31 @@ def track_side(side, sy, p, body, bp):
     L, H, W, wr = p["trackLen"], p["trackH"], p["trackW"], p["wheelR"]
     zc = H / 2
     place(box(f"Track_{side}", (L, W, H), TRACK, bevel=H * 0.42), (0, sy, zc), (0, sy, zc), body, bp)
-    n = p["links"]
-    for i in range(n):
-        x = -L / 2 + H * 0.4 + (i + 0.5) * (L - H * 0.8) / n
-        for zz in (H - 0.06, 0.06):
-            place(box(f"Link_{side}_{i}_{zz:.0f}", (0.28, W + 0.06, 0.16), LINK, bevel=0.0),
-                  (x, sy, zz), (x, sy, zz), body, bp)
+    # The runtime wraps instanced shoes around these wheels.
+    outward = 1 if sy > 0 else -1
+    edge = sy + outward * W * 0.55
     nw = p["wheels"]
     for i in range(nw):
         x = -L / 2 + H * 0.55 + (i + 0.5) * (L - H * 1.1) / nw
         wc = (x, sy, wr + 0.08)
-        place(cyl(f"Wheel_{side}{i}", wr, W * 0.7, WHEEL, axis='Y', verts=10), wc, wc, body, bp)
+        wheel = cyl(f"Wheel_{side}{i}", wr * 0.91, W * 1.12, WHEEL, axis='Y', verts=16)
+        place(wheel, wc, wc, body, bp)
+        place(cyl("Bearing", wr * 0.66, 0.04, DETAIL, axis='Y', verts=12),
+              (x, edge + outward * 0.018, wc[2]), wc, wheel, wc)
+        place(cyl("Nut", wr * 0.32, 0.10, STEEL, axis='Y', verts=6),
+              (x, edge + outward * 0.05, wc[2]), wc, wheel, wc)
+        place(box("Lug", (0.07, 0.06, wr*0.32), STEEL, bevel=0),
+              (x, edge + outward * 0.044, wc[2]+wr*0.56), wc, wheel, wc)
     sx = -L / 2 + H * 0.35
     sc = (sx, sy, zc)
-    place(cyl(f"Sprocket_{side}", wr * 0.95, W * 0.8, WHEEL, axis='Y', verts=12), sc, sc, body, bp)
+    place(cyl(f"Sprocket_{side}", wr * 0.95, W * 1.14, WHEEL, axis='Y', verts=12), sc, sc, body, bp)
     for k in range(8):
         a = k * math.pi / 4
         tc = (sx + math.cos(a) * wr * 0.95, sy, zc + math.sin(a) * wr * 0.95)
-        place(box(f"Tooth_{side}{k}", (0.18, W * 0.8, 0.18), LINK, bevel=0.0), tc, tc, body, bp)
+        place(box(f"Tooth_{side}{k}", (0.13, W * 1.12, 0.13), LINK, bevel=0.0), tc, tc, body, bp)
     ix = L / 2 - H * 0.35
     ic = (ix, sy, zc)
-    place(cyl(f"Idler_{side}", wr * 0.8, W * 0.75, WHEEL, axis='Y', verts=14), ic, ic, body, bp)
+    place(cyl(f"Idler_{side}", wr * 0.8, W * 1.13, WHEEL, axis='Y', verts=14), ic, ic, body, bp)
     place(box(f"Guard_{side}", (L * 0.98, W + 0.18, 0.16), PAINT_DARK, bevel=0.03),
           (0, sy, H + 0.06), (0, sy, H + 0.06), body, bp)
 
@@ -151,6 +157,23 @@ def build(cls, p):
         place(box(f"Stripe_{sy:.1f}", (hl * 0.55, 0.06, 0.28), STRIPE, bevel=0.0),
               (0, sy + (0.06 if sy > 0 else -0.06), hull_z + hh * 0.1), (0, sy, hull_z + hh * 0.1), body, bp)
 
+    # Layered side armour stands proud of the track guards.
+    for sign in (-1, 1):
+        y = sign * (tz + p["trackW"] * 0.37)
+        for i in range(5):
+            px = (i - 2) * hl * 0.175
+            plate = (px, y, hull_z - hh*0.08)
+            place(box("Plate", (hl*0.17, 0.18, hh*0.7), PAINT, 0.055), plate, bp, body, bp)
+            for k in (-1, 1):
+                place(cyl("Rivet", 0.042, 0.08, STEEL, 'Y', 6),
+                      (px+k*hl*0.055, y+sign*0.09, hull_z+hh*0.1), bp, body, bp)
+            for j in range(3):
+                place(box("Wear", (0.085+0.07*((i+j)%3), 0.04, 0.04+0.035*j), DUST if j != 1 else STEEL, 0),
+                      (px+(j-1)*hl*0.045, y+sign*0.094, hull_z-hh*(0.34-0.035*((i+j)%3))), bp, body, bp)
+        for j in range(4):
+            place(box("Vent", (0.065, 0.45, 0.075), DETAIL, 0.012),
+                  (-hl*0.44+j*0.14, sign*hw*0.3, hull_z+hh/2), bp, body, bp)
+
     track_side("L", tz, p, body, bp)
     track_side("R", -tz, p, body, bp)
 
@@ -165,9 +188,20 @@ def build(cls, p):
           (tx + p["turretLen"] / 2 + 0.1, 0, ty), tp, turret, tp)
     place(cyl("Hatch", tw * 0.26, 0.22, DETAIL, axis='Z', verts=12),
           (tx - p["turretLen"] * 0.2, tw * 0.18, ty + p["turretH"] / 2 + 0.08), tp, turret, tp)
-    place(cyl("Antenna", 0.035, p["antenna"], DETAIL, axis='Z', verts=6),
-          (tx - p["turretLen"] * 0.35, -tw * 0.3, ty + p["turretH"] / 2 + p["antenna"] / 2), tp, turret, tp)
-    place(box("Decal", (0.5, 0.04, 0.5), DECAL, bevel=0.0), (tx, tw / 2 + 0.02, ty), tp, turret, tp)
+    ap = (tx - p["turretLen"] * 0.35, -tw * 0.3, ty + p["turretH"] / 2)
+    place(cyl("Antenna", 0.043, p["antenna"], DETAIL, axis='Z', verts=6),
+          (ap[0], ap[1], ap[2]+p["antenna"]/2), ap, turret, tp)
+    for sign in (-1, 1):
+        place(box("Cheek", (p["turretLen"]*0.66, 0.15, p["turretH"]*0.68), PAINT, 0.06),
+              (tx, sign*tw/2, ty), tp, turret, tp)
+        for j in range(2):
+            place(box("Decal", (0.12, 0.04, 0.41), DECAL, 0, rot=(0,0.32,0)),
+                  (tx+0.23*j, sign*(tw/2+0.085), ty), tp, turret, tp)
+        for j in range(3):
+            place(cyl("SmokeTube", 0.085, 0.36, DETAIL, 'Z', 8),
+                  (tx-p["turretLen"]*0.48+j*0.17, sign*(tw/2+0.05), ty+0.16), tp, turret, tp)
+        place(box("Dent", (0.38,0.045,0.18), DETAIL, 0.05, rot=(0,0.5,0)),
+              (tx-0.29,sign*(tw/2+0.09),ty-0.1), tp, turret, tp)
 
     # Pitch the gun and all its children about the breech inside the mantlet.
     bl = p["barrelLen"]
@@ -175,6 +209,9 @@ def build(cls, p):
     breech = (tx + bx, 0, ty)
     barrel = cyl("Barrel", p["barrelR"], bl, BARREL, axis='X', verts=12)
     place(barrel, (tx + bx + bl / 2, 0, ty), breech, turret, tp)
+    for j, dist in enumerate((0.22, 0.40, 0.76)):
+        place(cyl("Collar", p["barrelR"]*1.29, 0.18 if j else 0.64, STEEL if j else PAINT_DARK, 'X', 12),
+              (breech[0]+bl*dist,0,ty), breech, barrel, breech)
     mb = cyl("Muzzle", p["barrelR"] * 1.6, 0.5, DETAIL, axis='X', verts=12)
     place(mb, (tx + bx + bl, 0, ty), breech, barrel, breech)
     for k in range(2):
@@ -242,6 +279,20 @@ def build(cls, p):
     bpy.context.view_layer.update()
     assert touches(bpy.data.objects["Track_L"], body), f"{cls}: track detached from hull"
 
+    # Batch rigid details by parent and finish, retaining all animation pivots.
+    groups = {}
+    for obj in list(bpy.data.objects):
+        if obj.type != 'MESH' or obj.children or obj.name.startswith(("Track_", "Muzzle", "Antenna", "Dent")):
+            continue
+        groups.setdefault((obj.parent, obj.data.materials[0]), []).append(obj)
+    for batch in groups.values():
+        if len(batch) < 2:
+            continue
+        bpy.ops.object.select_all(action='DESELECT')
+        for obj in batch:
+            obj.select_set(True)
+        bpy.context.view_layer.objects.active = batch[0]
+        bpy.ops.object.join()
     total = sum(tris(o) for o in bpy.data.objects if o.type == 'MESH')
     print(f"[tank] {cls}: {total} triangles")
     assert total < 15000, f"{cls} over budget: {total}"

@@ -197,6 +197,12 @@ export class Synth {
     this.tone(220, 340, 0.09, 'sawtooth', 0.05);
   }
 
+  landing(): void {
+    this.noiseBurst(0.28, 0.19, 460);
+    this.tone(108, 43, 0.16, 'triangle', 0.17);
+    this.noiseBurst(0.14, 0.06, 2400, 0.05);
+  }
+
   drive(): void {
     this.noiseBurst(0.12, 0.05, 700, 0, 0.6, 'bandpass');
   }

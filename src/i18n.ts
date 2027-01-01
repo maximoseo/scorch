@@ -114,6 +114,14 @@ export const STRINGS: Dict = {
   },
   'howto.close': { he: 'הבנתי', en: 'Got it' },
   'common.close': { he: 'סגור', en: 'Close' },
+  'update.title': { he: 'עדכון זמין', en: 'Update available' },
+  'update.install': { he: 'הורד והתקן', en: 'Download & install' },
+  'update.later': { he: 'מאוחר יותר', en: 'Later' },
+  'update.downloading': { he: 'מוריד את העדכון ומתקין…', en: 'Downloading and installing the update…' },
+  'update.failed': { he: 'ההורדה לא התחילה: {reason}', en: 'The download did not start: {reason}' },
+  'update.version': { he: 'גרסה {v} · קוד {c}', en: 'Version {v} · code {c}' },
+  'update.inApp': { he: 'עדכון מהאפליקציה', en: 'In-app update' },
+
   'common.win': { he: 'ניצחון', en: 'Win' },
   'menu.foot': { he: 'Scorch v{v} · נבנה על GTI', en: 'Scorch v{v} · Built on GTI' },
   'menu.wins': { he: '{n} ניצחונות', en: '{n} wins' },
@@ -122,13 +130,6 @@ export const STRINGS: Dict = {
   'whatsnew.title': { he: 'מה חדש ב־Scorch {v}', en: "What's new in Scorch {v}" },
   'whatsnew.sub': { he: 'המהדורה הראשונה של משחק התותחים התורני שלנו.', en: 'The first release of our turn-based artillery game.' },
   'whatsnew.cta': { he: 'בואו נשחק', en: "Let's play" },
-  'update.title': { he: 'עדכון חדש זמין', en: 'Update available' },
-  'update.body': {
-    he: 'גרסה {v} של Scorch זמינה. עדכנו כדי לטעון אותה עכשיו.',
-    en: 'Scorch {v} is ready. Update to load it now.',
-  },
-  'update.now': { he: 'עדכן עכשיו', en: 'Update now' },
-  'update.later': { he: 'אחר כך', en: 'Later' },
   'shop.stock': { he: 'במלאי: {n}', en: 'In stock: {n}' },
 };
 

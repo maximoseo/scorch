@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- index.html theme-color: the game's own background, used before the WebView paints. -->
+    <color name="scorch_background">#070b1d</color>
+    <color name="ic_launcher_background">#070b1d</color>
+</resources>

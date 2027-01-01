@@ -1,4 +1,36 @@
+# dependencies
 node_modules/
 dist/
 *.local
-.DS_Store
+
+# build output
+build/
+android/app/build/
+android/build/
+android/.gradle/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/local.properties
+android/capacitor-cordova-android-plugins/build/
+
+# signing + secrets (never commit)
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+.env
+.env.*
+secrets/
+signing/
+
+# OTA staging
+ota-out/
+*.apk
+
+# caches
+.vite/
+.cache/
+*.tsbuildinfo
+npm-debug.log*

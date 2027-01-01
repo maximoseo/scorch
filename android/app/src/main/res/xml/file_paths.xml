@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!--
+      The OTA updater downloads the APK into the app's own external files dir
+      (Environment.DIRECTORY_DOWNLOADS) and shares it with the package installer
+      through the FileProvider. Nothing outside that directory is exposed.
+    -->
+    <external-files-path name="scorch_downloads" path="Download/" />
+</paths>

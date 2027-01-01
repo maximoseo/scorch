@@ -16,6 +16,7 @@ import {
 } from './sim/game';
 import { WEAPONS, WEAPON_ORDER, type WeaponId } from './sim/weapons';
 import { APP_VERSION, WHATS_NEW } from './version';
+import { checkForUpdate, nativeBridge, type VersionManifest } from './platform/updater';
 
 
 interface Settings {
@@ -112,6 +113,8 @@ let activeStage = 4;
 let activeAmmo: Partial<Record<WeaponId, number>> | undefined;
 let pendingResult: PendingResult | null = null;
 let overlayEl: HTMLDivElement | null = null;
+let pendingUpdate: VersionManifest | null = null;
+let toastTimer: number | null = null;
 
 function overlayRoot(): HTMLDivElement {
   if (!overlayEl || !overlayEl.isConnected) {
@@ -1145,6 +1148,18 @@ function handleAction(action: string, el: HTMLElement): void {
       synth.click();
       startCampaignStage(campaign.stage);
       break;
+    case 'update-install': {
+      const bridge = nativeBridge();
+      if (!bridge || !pendingUpdate) break;
+      const res = bridge.downloadAndInstall(pendingUpdate.apkUrl, pendingUpdate.sha256, pendingUpdate.signerSha256);
+      closeOverlay();
+      if (res && res !== 'ok') showToast(t('update.failed', { reason: String(res) }));
+      else showToast(t('update.downloading'));
+      break;
+    }
+    case 'update-later':
+      closeOverlay();
+      break;
     default:
       break;
   }
@@ -1262,6 +1277,47 @@ function frame(ts: number): void {
   requestAnimationFrame(frame);
 }
 
+function showToast(message: string): void {
+  const old = document.querySelector('.toast');
+  if (old) old.remove();
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = message;
+  document.body.appendChild(el);
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => el.remove(), 2600);
+}
+
+function showUpdateDialog(m: VersionManifest): void {
+  const notes = (m.notes ?? []).slice(0, 8).map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`).join('');
+  showOverlay(
+    `
+    <div class="panel">
+      <div class="sheet-head">
+        <h2>${t('update.title')}</h2>
+        <span class="pill amber">${t('update.inApp')}</span>
+      </div>
+      <p class="panel-sub">${t('update.version', { v: m.versionName, c: m.versionCode })}</p>
+      ${notes ? `<ul class="howto-list">${notes}</ul><div style="height:12px"></div>` : ''}
+      <div class="result-actions">
+        <button class="btn btn-hot btn-block" data-action="update-install">${t('update.install')}</button>
+        <button class="btn btn-ghost btn-block" data-action="update-later">${t('update.later')}</button>
+      </div>
+    </div>`,
+    true,
+  );
+}
+
+function checkNativeUpdate(): void {
+  if (!nativeBridge()) return;
+  void checkForUpdate().then((res) => {
+    if (res.status === 'update' && res.manifest) {
+      pendingUpdate = res.manifest;
+      showUpdateDialog(res.manifest);
+    }
+  });
+}
+
 function showWhatsNew(): void {
   const items = WHATS_NEW[settings.lang]
     .map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`)
@@ -1283,8 +1339,43 @@ function showWhatsNew(): void {
 
 /* --------------------------------------------------------------------- boot */
 
+// Android back button & background hooks used by the native shell.
+const winHooks = window as unknown as {
+  __scorchBack?: () => boolean;
+  __scorchBackground?: () => void;
+};
+winHooks.__scorchBack = () => {
+  if (screen === 'battle') {
+    if (overlayOpen()) {
+      const hasResume = !!overlayEl!.querySelector('[data-action="resume"]');
+      if (paused && hasResume) handleAction('resume', app);
+      else handleAction('close-overlay', app);
+    } else if (!paused && !resultShown) {
+      handleAction('battle-pause', app);
+    }
+    return true;
+  }
+  if (overlayOpen()) {
+    closeOverlay();
+    return true;
+  }
+  if (screen !== 'menu') {
+    renderMenu();
+    return true;
+  }
+  return false;
+};
+winHooks.__scorchBackground = () => {
+  if (screen === 'battle' && state && !paused && !resultShown && state.phase !== 'over') {
+    paused = true;
+    showPause();
+    syncBattleUi(true);
+  }
+};
+
 applyLang();
 renderMenu();
+window.setTimeout(checkNativeUpdate, 700);
 try {
   if (localStorage.getItem('scorch.seenVersion') !== APP_VERSION) {
     localStorage.setItem('scorch.seenVersion', APP_VERSION);

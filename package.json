@@ -2,17 +2,24 @@
   "name": "scorch",
   "private": true,
   "version": "1.0.0",
-  "description": "Scorch — a turn-based tank artillery game across a destructible desert at dusk.",
+  "description": "Scorch \u2014 a turn-based tank artillery game across a destructible desert at dusk.",
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5178",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4178",
-    "test": "vitest run"
+    "test": "vitest run",
+    "cap:sync": "npm run build && npx cap sync android",
+    "apk": "npm run cap:sync && bash scripts/build-android.sh"
   },
   "devDependencies": {
+    "@capacitor/cli": "^7.6.10",
     "typescript": "^5.9.2",
     "vite": "^7.1.5",
     "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.10",
+    "@capacitor/core": "^7.6.10"
   }
 }

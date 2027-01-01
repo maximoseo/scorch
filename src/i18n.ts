@@ -64,6 +64,7 @@ export const STRINGS: Dict = {
   'battle.weapon': { he: 'נשק', en: 'Weapon' },
   'battle.ammo': { he: 'פגזים', en: 'Ammo' },
   'battle.turnN': { he: 'תור {n}', en: 'Turn {n}' },
+  'battle.turnsLeft': { he: 'נשארו {n} תורות', en: '{n} turns left' },
   'battle.you': { he: 'אתה', en: 'You' },
   'battle.enemy': { he: 'אויב', en: 'Enemy' },
   'battle.ally': { he: 'בן ברית', en: 'Ally' },

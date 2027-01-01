@@ -44,7 +44,7 @@ export interface Tank {
   tilt: number;
   fallVy: number | null;
   fallFrom: number;
-  aiDrive: { dir: -1 | 1; left: number } | null;
+  aiDrive: { dir: -1 | 1; left: number; stuck?: number } | null;
   aiDrove: boolean;
   aiMemory: { dx: number; dy: number } | null;
   weapon: WeaponId;
@@ -149,6 +149,7 @@ export interface GameState {
   order: number[];
   turnIndex: number;
   turn: number;
+  playerTurns: number;
   wind: number;
   phase: Phase;
   betweenLeft: number;
@@ -466,6 +467,7 @@ export function createBattle(opts: BattleOptions): GameState {
     order,
     turnIndex: 0,
     turn: 0,
+    playerTurns: 0,
     wind: randomWind(rng, windStrength, arena),
     phase: 'between',
     betweenLeft: 0,
@@ -495,6 +497,8 @@ function beginTurn(state: GameState, first = false): void {
   if (!first) state.turn++;
   else state.turn = 1;
   const t = currentTank(state);
+  // the turn goal counts the player's OWN turns, not every tank's turn
+  if (t.human) state.playerTurns++;
   t.shield = false;
   t.aiDrove = false;
   t.driveDir = 0;
@@ -546,8 +550,8 @@ function beginTurn(state: GameState, first = false): void {
     emit(state, { type: 'crateDrop', crateId: crate.id, kind, x });
   }
 
-  // Win-in-N-turns goal: running out of turns is a loss.
-  if (state.goal === 'turns' && state.turnLimit !== null && state.turn > state.turnLimit) {
+  // Win-in-N-turns goal: running out of the player's own turns is a loss.
+  if (state.goal === 'turns' && state.turnLimit !== null && state.playerTurns > state.turnLimit) {
     state.winner = 'enemy';
     state.winnerTank = null;
     state.phase = 'over';
@@ -1110,7 +1114,9 @@ function stepDrive(state: GameState, t: Tank, h: number): void {
     t.tilt = clamp(Math.atan(state.terrain.slope(nx)), -0.6, 0.6);
     if (t.aiDrive) {
       t.aiDrive.left -= moved;
-      if (t.aiDrive.left <= 0 || t.fuel <= 0) t.aiDrive = null;
+      // Give up if blocked by a wall so the turn never hangs.
+      t.aiDrive.stuck = moved < 0.3 ? (t.aiDrive.stuck ?? 0) + h : 0;
+      if (t.aiDrive.left <= 0 || t.fuel <= 0 || t.aiDrive.stuck > 0.25) t.aiDrive = null;
     }
     if (t.fuel <= 0) {
       t.driveVel = 0;
@@ -1141,6 +1147,10 @@ function stepDrive(state: GameState, t: Tank, h: number): void {
     }
   } else {
     t.tilt = clamp(Math.atan(state.terrain.slope(t.x)), -0.6, 0.6);
+    if (t.aiDrive) {
+      t.aiDrive.stuck = (t.aiDrive.stuck ?? 0) + h;
+      if (t.aiDrive.stuck > 0.25) t.aiDrive = null;
+    }
   }
 }
 
@@ -1337,6 +1347,7 @@ export interface SavedBattle {
   order: number[];
   turnIndex: number;
   turn: number;
+  playerTurns: number;
   wind: number;
   phase: 'aim' | 'between';
   betweenLeft: number;
@@ -1371,6 +1382,7 @@ export function serializeBattle(state: GameState): SavedBattle | null {
     order: state.order,
     turnIndex: state.turnIndex,
     turn: state.turn,
+    playerTurns: state.playerTurns,
     wind: state.wind,
     phase: state.phase,
     betweenLeft: state.betweenLeft,
@@ -1401,6 +1413,7 @@ export function deserializeBattle(data: SavedBattle): GameState {
     order: data.order,
     turnIndex: data.turnIndex,
     turn: data.turn,
+    playerTurns: data.playerTurns ?? 0,
     wind: data.wind,
     phase: data.phase,
     betweenLeft: data.betweenLeft,

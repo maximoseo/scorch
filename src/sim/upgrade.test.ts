@@ -349,10 +349,11 @@ describe('campaign', () => {
     expect(s.winner).toBe('enemy');
   });
 
-  it('turn-limited stages are lost when the turns run out', () => {
+  it('turn-limited stages are lost when the player turns run out', () => {
     const s = createBattle({ mode: 'campaign', stage: 5, seed: 97 });
     expect(s.turnLimit).toBe(8);
-    s.turn = 8;
+    s.playerTurns = 8;
+    s.turnIndex = s.order.length - 1; // next turn wraps to the player
     s.phase = 'between';
     s.betweenLeft = 0;
     update(s, 1 / 120);
@@ -488,5 +489,43 @@ describe('AI behaviour', () => {
     const easy = createBattle({ mode: 'duel', seed: 112, difficulty: 'easy' });
     const insane = createBattle({ mode: 'duel', seed: 112, difficulty: 'insane' });
     expect(previewArc(easy).length).toBeGreaterThan(previewArc(insane).length);
+  });
+});
+
+describe('turn goal counts the player own turns', () => {
+  it('playerTurns advances only on the player turns, not every tank', () => {
+    const s = createBattle({ mode: 'campaign', stage: 5, seed: 200 });
+    expect(s.playerTurns).toBe(1); // player opens
+    const startTurn = s.turn;
+    // play through one full round (player + enemy); playerTurns must rise by 1
+    const me = currentTank(s);
+    me.facing = 1;
+    fireWeapon(s, { angle: 80, power: 20, weapon: 'baby' });
+    for (let i = 0; i < 120 * 30 && s.turn < startTurn + 2; i++) update(s, 1 / 120);
+    expect(s.turn).toBeGreaterThanOrEqual(startTurn + 2);
+    expect(s.playerTurns).toBe(2);
+  });
+
+  it('the turn limit triggers on playerTurns, giving the player turnLimit shots', () => {
+    const s = createBattle({ mode: 'campaign', stage: 5, seed: 201 });
+    const limit = s.turnLimit!;
+    expect(limit).toBe(8);
+    // force the player to have used all its turns; the next player turn loses
+    s.playerTurns = limit;
+    s.turnIndex = s.order.length - 1; // next turn wraps to the player
+    s.phase = 'between';
+    s.betweenLeft = 0;
+    update(s, 1 / 120);
+    expect(s.playerTurns).toBe(limit + 1);
+    expect(s.winner).toBe('enemy');
+    expect(s.phase).toBe('over');
+  });
+
+  it('playerTurns survives save/resume', () => {
+    const s = createBattle({ mode: 'campaign', stage: 5, seed: 202 });
+    s.playerTurns = 3;
+    const data = serializeBattle(s)!;
+    const r = deserializeBattle(JSON.parse(JSON.stringify(data)));
+    expect(r.playerTurns).toBe(3);
   });
 });

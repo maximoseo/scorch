@@ -23,6 +23,7 @@ import { ARENAS, ARENA_ORDER, type ArenaId } from './sim/arenas';
 import { migrateCampaignSave, stageStars, type CampaignSave } from './sim/save';
 import { APP_VERSION, WHATS_NEW } from './version';
 import { checkForUpdate, nativeBridge, type VersionManifest } from './platform/updater';
+import { escapeHtml, pickUpdateNotes, canPresentUpdate } from './platform/updateFormat';
 
 interface Settings {
   lang: Lang;
@@ -671,7 +672,8 @@ function syncBattleUi(force = false): void {
     pillClass += ' enemy';
   }
   refs.turnPill.className = pillClass;
-  refs.turnPill.innerHTML = `${pillText} · <bdi dir="ltr">${t('battle.turnN', { n: st.turn })}</bdi>`;
+  const turnsLeft = st.goal === 'turns' && st.turnLimit !== null ? ` · ${t('battle.turnsLeft', { n: Math.max(0, st.turnLimit - st.playerTurns + 1) })}` : '';
+  refs.turnPill.innerHTML = `${pillText} · <bdi dir="ltr">${t('battle.turnN', { n: st.turn })}</bdi>${turnsLeft}`;
 
   const windVal = refs.windChip.querySelector('b') as HTMLElement;
   const windSvg = refs.windChip.querySelector('svg') as SVGElement;
@@ -821,7 +823,7 @@ function showResult(): void {
       const stage = CAMPAIGN_STAGES[Math.min(CAMPAIGN_STAGES.length, activeStage) - 1]!;
       const bonus = Math.min(220, Math.round(me.damage * 0.5));
       reward = stage.reward + bonus;
-      stars = stageStars(me.hp / me.maxHp, me.shots > 0 ? me.hits / me.shots : 0, stage.turnLimit ?? null, st.turn);
+      stars = stageStars(me.hp / me.maxHp, me.shots > 0 ? me.hits / me.shots : 0, stage.turnLimit ?? null, st.playerTurns);
       campaign.scrap += reward;
       campaign.wins += 1;
       campaign.battles += 1;
@@ -1176,6 +1178,7 @@ function handleAction(action: string, el: HTMLElement): void {
       closeOverlay();
       lastTurnKey = '';
       syncBattleUi(true);
+      presentUpdate();
       break;
     case 'restart-battle':
       paused = false;
@@ -1186,6 +1189,7 @@ function handleAction(action: string, el: HTMLElement): void {
       paused = false;
       synth.click();
       renderMenu();
+      presentUpdate();
       break;
     case 'weapon-open':
       synth.click();
@@ -1270,13 +1274,16 @@ function handleAction(action: string, el: HTMLElement): void {
       const res = bridge.downloadAndInstall(pendingUpdate.apkUrl, pendingUpdate.sha256, pendingUpdate.signerSha256);
       if (res && res !== 'ok') showUpdateError(String(res));
       else {
+        pendingUpdate = null;
         closeOverlay();
         showToast(t('update.downloading'));
+        if (paused) showPause(); // never leave the battle paused with no window
       }
       break;
     }
     case 'update-later':
       closeOverlay();
+      if (paused) showPause(); // return to the pause window, don't freeze
       break;
     case 'web-reload':
       location.reload();
@@ -1541,12 +1548,16 @@ function showToast(message: string): void {
 /* --------------------------------------------------------------- updates */
 
 function showUpdateDialog(m: VersionManifest): void {
-  const notes = (m.notes ?? []).slice(0, 12).map((line) => `<li><span class="num">✦</span><span>${line}</span></li>`).join('');
-  const author = (m as { author?: string }).author;
+  const notes = pickUpdateNotes(m, settings.lang)
+    .slice(0, 12)
+    .map((line) => `<li><span class="num">✦</span><span>${escapeHtml(line)}</span></li>`)
+    .join('');
+  const author = typeof m.author === 'string' ? escapeHtml(m.author) : '';
+  const versionName = escapeHtml(m.versionName);
   showOverlay(`
     <div class="panel">
       <div class="sheet-head"><h2>${t('update.title')}</h2><span class="pill amber">${t('update.inApp')}</span></div>
-      <p class="panel-sub">${t('update.version', { v: m.versionName, c: m.versionCode })}${author ? ` · ${author}` : ''}</p>
+      <p class="panel-sub">${t('update.version', { v: versionName, c: m.versionCode })}${author ? ` · ${author}` : ''}</p>
       ${notes ? `<ul class="howto-list">${notes}</ul>` : ''}
       <div class="result-actions">
         <button class="btn btn-hot btn-block" data-action="update-install">${t('update.install')}</button>
@@ -1559,7 +1570,7 @@ function showUpdateError(reason: string): void {
   showOverlay(`
     <div class="panel">
       <div class="sheet-head"><h2>${t('update.title')}</h2></div>
-      <p class="panel-sub">${t('update.failed', { reason })}</p>
+      <p class="panel-sub">${t('update.failed', { reason: escapeHtml(reason) })}</p>
       <div class="result-actions">
         <button class="btn btn-hot btn-block" data-action="update-install">${t('update.install')}</button>
         <button class="btn btn-ghost btn-block" data-action="update-later">${t('update.later')}</button>
@@ -1567,9 +1578,19 @@ function showUpdateError(reason: string): void {
     </div>`, true);
 }
 
+/** Show a pending update only when no other window is open and no shell is flying. */
+function presentUpdate(): void {
+  if (!pendingUpdate) return;
+  const flying = !!state && state.phase === 'flying';
+  if (!canPresentUpdate({ overlayOpen: overlayOpen(), paused, resultShown, flying })) {
+    window.setTimeout(presentUpdate, 2000);
+    return;
+  }
+  showUpdateDialog(pendingUpdate);
+}
+
 function checkNativeUpdate(): void {
   if (!nativeBridge()) return;
-  // never interrupt a shot in flight
   if (state && state.phase === 'flying') {
     window.setTimeout(checkNativeUpdate, 1500);
     return;
@@ -1577,7 +1598,7 @@ function checkNativeUpdate(): void {
   void checkForUpdate().then((res) => {
     if (res.status === 'update' && res.manifest) {
       pendingUpdate = res.manifest;
-      showUpdateDialog(res.manifest);
+      presentUpdate();
     }
   });
 }
@@ -1587,10 +1608,15 @@ function checkWebUpdate(): void {
   fetch(`${import.meta.env.BASE_URL}version.json`, { cache: 'no-store' })
     .then((r) => (r.ok ? r.json() : null))
     .then((m: { version?: string } | null) => {
-      if (m && m.version && m.version !== APP_VERSION && !overlayOpen()) {
+      if (m && typeof m.version === 'string' && m.version !== APP_VERSION) {
+        const flying = !!state && state.phase === 'flying';
+        if (!canPresentUpdate({ overlayOpen: overlayOpen(), paused, resultShown, flying })) {
+          window.setTimeout(checkWebUpdate, 5000);
+          return;
+        }
         showOverlay(`
           <div class="panel">
-            <div class="sheet-head"><h2>${t('update.webReload')}</h2><span class="pill amber"><bdi dir="ltr">v${m.version}</bdi></span></div>
+            <div class="sheet-head"><h2>${t('update.webReload')}</h2><span class="pill amber"><bdi dir="ltr">v${escapeHtml(m.version)}</bdi></span></div>
             <div class="result-actions">
               <button class="btn btn-hot btn-block" data-action="web-reload">${t('update.reload')}</button>
               <button class="btn btn-ghost btn-block" data-action="close-overlay">${t('update.later')}</button>
@@ -1660,6 +1686,13 @@ applyLang();
 renderMenu();
 window.setTimeout(checkNativeUpdate, 700);
 window.setTimeout(checkWebUpdate, 1200);
+// re-check every 10 minutes while visible (the checks themselves defer mid-shot)
+window.setInterval(() => {
+  if (!document.hidden) {
+    checkNativeUpdate();
+    checkWebUpdate();
+  }
+}, 10 * 60 * 1000);
 try {
   const seen = localStorage.getItem('scorch.seenVersion');
   if (seen && seen !== APP_VERSION) {

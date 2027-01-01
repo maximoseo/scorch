@@ -80,3 +80,50 @@ it('seats a legacy v1 tank without spending ammo or resetting the turn', () => {
   expect(t.ammo).toEqual(s.tanks[0].ammo);
   expect(t.y).toBe(support(t,loaded.terrain));
 });
+
+it('moves napalm downhill during resolution and freezes it while aiming', () => {
+  const s = createBattle({mode:'hotseat',seed:3});
+  for(let i=0;i<s.terrain.cols;i++) s.terrain.h[i]=300+i*0.4;
+  s.fires.push({x:300,y:360,r:24,left:2});
+  s.phase='between';
+  s.betweenLeft=0.5;
+  for(let i=0;i<70;i++)update(s,1/120);
+  const fire=s.fires[0];
+  expect(fire.x).toBeGreaterThan(320);
+  expect(fire.y).toBe(s.terrain.y(fire.x));
+  const before=fire.x;
+  update(s,0.1);
+  expect(fire.x).toBe(before);
+});
+
+it('rewards a near miss for just the next shot, including after a resume', () => {
+  const s=createBattle({mode:'hotseat',seed:23});
+  s.barrels=[];
+  s.terrain.h.fill(420);
+  const target=s.tanks[1];
+  s.tanks[0].y=target.y=420;
+  fireWeapon(s,{weapon:'baby'});
+  Object.assign(s.projectile!,{x:target.x-67,y:420,vx:0,vy:0,age:0.3});
+  update(s,1/120);
+  expect(s.events).toContainEqual({type:'bonus',kind:'near',tankId:0});
+  const copy=deserializeBattle(structuredClone(serializeBattle(s)!));
+  expect(copy.tanks[0].rangeBonus).toBe(true);
+  copy.phase='aim';
+  fireWeapon(copy,{weapon:'baby'});
+  expect(copy.tanks[0].rangeBonus).toBe(false);
+});
+
+it('awards one extra missile for a multi-target salvo', () => {
+  const s=createBattle({mode:'hotseat',hotseatPlayers:4,seed:9});
+  s.barrels=[];
+  s.terrain.h.fill(420);
+  for(let i=1;i<4;i++) Object.assign(s.tanks[i],{x:400+i*40,y:420});
+  const owner=s.tanks[0];
+  owner.ammo.heavy=1;
+  const before=owner.ammo.missile;
+  fireWeapon(s,{weapon:'heavy'});
+  Object.assign(s.projectile!,{x:480,y:406,vx:0,vy:0,age:0.3});
+  update(s,1/120);
+  expect(owner.ammo.missile).toBe(before+1);
+  expect(s.events.filter(e=>e.type==='bonus')).toHaveLength(1);
+});

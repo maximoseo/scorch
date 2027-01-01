@@ -1657,8 +1657,20 @@ function processEvents(evs: GameEvent[]): void {
         synth.damage();
         stripDirty = true;
         break;
-      case 'burn':
+      case 'bonus': {
+        const salvo = ev.kind === 'salvo';
+        if (state.tanks[ev.tankId].human && (salvo || settings.guide)) {
+          synth.pickup();
+          showToast(settings.lang === 'he'
+            ? salvo ? 'פגיעה כפולה · טיל נוסף' : 'כמעט! מסלול ארוך יותר בתור הבא'
+            : salvo ? 'Combo · +1 missile' : 'Close call! Longer guide next turn');
+        }
+        break;
+      }
       case 'fall':
+        synth.landing();
+        break;
+      case 'burn':
       case 'lava':
         synth.damage();
         stripDirty = true;

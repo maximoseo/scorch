@@ -56,6 +56,7 @@ export interface Tank {
   damage: number;
   bestShot: number;
   kills: number;
+  rangeBonus?: boolean;
   lastTrail: Array<{ x: number; y: number }> | null;
   ai: { aimErr: number; powerErr: number; smart: boolean; firstShot?: number };
 }
@@ -113,6 +114,7 @@ export interface Tower {
 
 export type GameEvent =
   | { type: 'fire'; x: number; y: number; weapon: WeaponId; owner: number }
+  | { type: 'bonus'; kind: 'salvo' | 'near'; tankId: number }
   | { type: 'split'; x: number; y: number; count: number }
   | { type: 'explode'; x: number; y: number; radius: number; weapon: WeaponId; small: boolean }
   | { type: 'damage'; tankId: number; amount: number; hpLost: number; armorLost: number; x: number; y: number; killed: boolean }
@@ -163,6 +165,7 @@ export interface GameState {
   barrels: Barrel[];
   airstrike: { x: number; dir: 1 | -1; t: number } | null;
   shotDamage: number;
+  salvoHits?: number;
   shotTarget?: { id: number; x: number; y: number };
   lastImpact: { x: number; y: number; owner: number } | null;
   winner: Winner | null;
@@ -530,7 +533,7 @@ function beginTurn(state: GameState, first = false): void {
     for (const fire of state.fires) {
       for (const tank of state.tanks) {
         if (!tank.alive) continue;
-        if (Math.abs(tank.x - fire.x) <= fire.r + 16) {
+        if (Math.hypot(tank.x - fire.x, tank.y - fire.y) <= fire.r + 16) {
           emit(state, { type: 'burn', tankId: tank.id, x: tank.x, y: tank.y - 10 });
           applyDamage(state, tank, 9, -1, fire.x, fire.y - 10);
         }
@@ -610,6 +613,8 @@ export function fireWeapon(
   t.driveVel = 0;
   t.aiDrive = null;
   state.shotDamage = 0;
+  state.salvoHits = 0;
+  t.rangeBonus = false;
   state.shotTarget = undefined;
   state.lastImpact = null; // each shot learns from its own impact only
 
@@ -842,6 +847,11 @@ function explode(
     if (owner && owner.team !== t.team && dealt > 0 && state.phase === 'flying') {
       if (!state.shotDamage) owner.hits++;
       state.shotDamage += dealt;
+      state.salvoHits = (state.salvoHits ?? 0) + 1;
+      if (state.salvoHits === 2) {
+        owner.ammo.missile++;
+        emit(state, {type:'bonus', kind:'salvo', tankId:owner.id});
+      }
       owner.bestShot = Math.max(owner.bestShot, state.shotDamage);
     }
   }
@@ -1217,6 +1227,17 @@ function stepSim(state: GameState, h: number): void {
   // Finish a salvo against the same cut faces used by the shot predictor.
   if (state.phase !== 'flying' && state.terrain.settle()) refreshGround(state);
 
+  // Flow only during resolution. Taking longer to aim cannot move a fire.
+  for (const fire of state.fires) {
+    const soil = state.terrain;
+    if (state.phase === 'between') {
+      const dir = Math.sign(soil.y(fire.x + 2) - soil.y(fire.x - 2));
+      const next = clamp(fire.x + dir * 56 * h, 4, WORLD.w - 4);
+      if (soil.y(next) > soil.y(fire.x)) fire.x = next;
+    }
+    fire.y = soil.y(fire.x);
+  }
+
   // Gravity runs once per fixed step, independent of whose turn it is.
   const t = currentTank(state);
   const wasFalling = t.fallVy !== null;
@@ -1297,6 +1318,11 @@ function stepSim(state: GameState, h: number): void {
           shooter.aiMemory = { targetId: target.id, dx: impact.x - target.x, dy: impact.y - target.y };
         }
       }
+      if (!state.shotDamage && impact && impact.owner === t.id && state.tanks.some(other =>
+          other.alive && other.team !== t.team && Math.hypot(other.x-impact.x,other.y-14-impact.y) < 78)) {
+        t.rangeBonus = true;
+        emit(state,{type:'bonus',kind:'near',tankId:t.id});
+      }
       state.shotTarget = undefined;
       if (!checkVictory(state)) {
         state.phase = 'between';
@@ -1310,7 +1336,7 @@ function stepSim(state: GameState, h: number): void {
 /** Short aim-guide arc; harder difficulties see a shorter prediction. */
 export function previewArc(state: GameState, points?: number): Array<{ x: number; y: number }> {
   const t = currentTank(state);
-  const n = points ?? Math.max(6, Math.round(DIFFICULTIES[state.difficulty].preview * 30));
+  const n = points ?? Math.max(6, Math.round(DIFFICULTIES[state.difficulty].preview * 30) + (t.rangeBonus ? 14 : 0));
   const a = clamp(t.angle, 0, 90) * DEG;
   const sp = launchSpeed(t.power, t.weapon === 'shield' || t.weapon === 'emp' ? 'baby' : t.weapon);
   const tip = barrelTip(t, t.angle);

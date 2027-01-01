@@ -24,6 +24,7 @@ interface Settings {
   sound: boolean;
   haptics: boolean;
   guide: boolean;
+  reduce?: boolean;
 }
 
 interface CampaignSave {
@@ -481,7 +482,10 @@ function renderBattle(): void {
   const canvas = document.getElementById('battle-canvas') as HTMLCanvasElement;
   const field = app.querySelector('.field') as HTMLElement;
   renderer = new Renderer(canvas);
-  renderer.reset(state.seed);
+  renderer.reset(state.seed, state.arena);
+  canvas.addEventListener('pointerdown', () => {
+    if (state && state.phase === 'flying') skipCinematic();
+  });
   resizeObs = new ResizeObserver(() => {
     renderer?.resize();
   });
@@ -919,6 +923,9 @@ function processEvents(evs: GameEvent[]): void {
       case 'explode':
         synth.explode(ev.radius, ev.weapon);
         vibrate(ev.radius > 80 ? [18, 30, 22] : 14, settings.haptics);
+        if (state.tanks.some((t) => t.alive && Math.hypot(t.x - ev.x, t.y - 14 - ev.y) < 46)) {
+          triggerSlowmo(0.35);
+        }
         stripDirty = true;
         break;
       case 'split':
@@ -929,6 +936,10 @@ function processEvents(evs: GameEvent[]): void {
         vibrate(25, settings.haptics);
         break;
       case 'damage':
+        if (ev.killed) triggerSlowmo(0.5);
+        synth.damage();
+        stripDirty = true;
+        break;
       case 'burn':
       case 'fall':
         synth.damage();
@@ -1269,16 +1280,42 @@ window.addEventListener('resize', () => {
 /* ------------------------------------------------------------------- frame */
 
 let lastTs = 0;
+let timeScale = 1;
+let slowmoLeft = 0;
+const reduceMotionMQ = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+function triggerSlowmo(seconds: number): void {
+  if (reduceMotionMQ.matches || settings.reduce) return;
+  slowmoLeft = Math.max(slowmoLeft, seconds);
+}
+
+function skipCinematic(): void {
+  slowmoLeft = 0;
+  timeScale = 1;
+  renderer?.skipCinematic();
+}
+
 function frame(ts: number): void {
   const dt = lastTs ? Math.min(0.05, (ts - lastTs) / 1000) : 0;
   lastTs = ts;
+  if (slowmoLeft > 0) {
+    slowmoLeft -= dt;
+    timeScale = 0.28;
+    if (slowmoLeft <= 0) timeScale = 1;
+  } else {
+    timeScale += (1 - timeScale) * Math.min(1, dt * 8);
+  }
   if (state && renderer && screen === 'battle') {
-    if (!paused && !resultShown) update(state, dt);
+    if (!paused && !resultShown) update(state, dt * timeScale);
     const evs = state.events.splice(0);
     renderer.handleEvents(evs, state);
     processEvents(evs);
     syncBattleUi();
-    renderer.draw(state, { preview: settings.guide });
+    renderer.draw(state, {
+      preview: settings.guide,
+      alpha: state.acc / (1 / 120),
+      reduceMotion: reduceMotionMQ.matches || !!settings.reduce,
+    });
     if (state.phase === 'over' && state.winner && !resultShown) {
       resultShown = true;
       prepareResult();

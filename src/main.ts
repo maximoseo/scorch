@@ -126,6 +126,7 @@ const tutorialTimer = new SingleTimer((fn, ms) => window.setTimeout(fn, ms), (id
 let toastTimer: number | null = null;
 let slidersOpen = false;
 let tutorialStep = -1;
+let tutorialBattle = false;
 let tutorialDrove = false;
 let tutorialAimed = false;
 
@@ -218,7 +219,8 @@ function menuHTML(): string {
     : campaign.stage > 1
       ? t('menu.resumeCampaign', { stage: campaign.stage })
       : t('menu.campaign');
-  const hasSaved = !!localStorage.getItem('scorch.battle');
+  let hasSaved = false;
+  try { hasSaved = !!localStorage.getItem('scorch.battle'); } catch { /* storage blocked */ }
 
   const quickPanel = `
     <div class="panel menu-sheet">
@@ -358,7 +360,6 @@ function renderShop(): void {
 }
 
 function showTanks(): void {
-  overlayKind = 'tanks';
   const cards = TANK_CLASS_ORDER.map((c) => {
     const def = TANK_CLASSES[c];
     const unlocked = classUnlocked(c, campaign.wins);
@@ -415,6 +416,7 @@ function clearBattle(): void {
   lastTurnKey = '';
   paused = false;
   resultShown = false;
+  tutorialBattle = false;
   tutorialStep = -1;
   tutorialTimer.cancel();
   closeOverlay();
@@ -453,7 +455,8 @@ function startBattle(opts: { mode: Mode; difficulty?: Difficulty; stage?: number
   slidersOpen = false;
   tutorialDrove = false;
   tutorialAimed = false;
-  tutorialStep = opts.tutorial ? 0 : -1;
+  tutorialBattle = !!opts.tutorial;
+  tutorialStep = tutorialBattle ? 0 : -1;
   renderBattle();
   if (tutorialStep === 0) showTutorialStep();
 }
@@ -493,7 +496,7 @@ function renderBattle(): void {
         <button class="fire-btn ctl-fire" data-action="fire"><span></span></button>
       </div>
       <div class="sliders" hidden>
-        <input type="range" data-input="angle" min="0" max="89" step="1" aria-label="${t('battle.angle')}" />
+        <input type="range" data-input="angle" min="0" max="90" step="1" aria-label="${t('battle.angle')}" />
         <input type="range" data-input="power" min="10" max="100" step="1" aria-label="${t('battle.power')}" />
       </div>
       <div class="finger-label" hidden></div>
@@ -515,11 +518,17 @@ function renderBattle(): void {
     const ctl = app.querySelector('.controls') as HTMLElement | null;
     const topH = top ? top.getBoundingClientRect().bottom : 0;
     const ctlH = ctl ? window.innerHeight - ctl.getBoundingClientRect().top : 0;
-    renderer.setHudInsets(topH, ctlH);
+    const sliders = app.querySelector('.sliders') as HTMLElement;
+    sliders.style.bottom = `${ctlH + 4}px`;
+    document.documentElement.style.setProperty('--hud-top', `${topH + 5}px`);
+    document.documentElement.style.setProperty('--hud-bottom', `${ctlH + 6}px`);
+    renderer.setHudInsets(topH + (tutorialStep >= 0 ? 72 : 0), ctlH + (sliders.hidden ? 0 : sliders.offsetHeight + 4));
     renderer.resize();
   };
   resizeObs = new ResizeObserver(() => measureHud());
   resizeObs.observe(canvas);
+  resizeObs.observe(overlayRoot());
+  for (const region of app.querySelectorAll('.top-stack, .controls, .sliders')) resizeObs.observe(region);
   measureHud();
 
   refs = {
@@ -542,12 +551,14 @@ function renderBattle(): void {
   refs.angle.addEventListener('input', () => {
     if (!canControl() || !state) return;
     currentTank(state).angle = Number(refs!.angle.value);
+    aimed();
     lastTurnKey = '';
     syncBattleUi(true);
   });
   refs.power.addEventListener('input', () => {
     if (!canControl() || !state) return;
     currentTank(state).power = Number(refs!.power.value);
+    aimed();
     lastTurnKey = '';
     syncBattleUi(true);
   });
@@ -630,7 +641,7 @@ function setupPointerInput(canvas: HTMLCanvasElement): void {
       const ddx = w.x - tk.x;
       const ddy = tk.y - 22 - w.y;
       tk.facing = ddx >= 0 ? 1 : -1;
-      tk.angle = Math.max(0, Math.min(89, Math.round((Math.atan2(Math.max(0, ddy), Math.abs(ddx)) * 180) / Math.PI)));
+      tk.angle = Math.max(0, Math.min(90, Math.round((Math.atan2(Math.max(0, ddy), Math.abs(ddx)) * 180) / Math.PI)));
       tk.power = Math.max(10, Math.min(100, Math.round(Math.hypot(ddx, ddy) / 4)));
       tutorialAimed = true;
       const f = refs!.finger;
@@ -686,7 +697,7 @@ function syncBattleUi(force = false): void {
 
   let pillText: string;
   let pillClass = 'turn-pill';
-  if (st.phase === 'over') pillText = t('result.win');
+  if (st.phase === 'over') pillText = t(st.winner === 'draw' ? 'result.draw' : st.winner === 'enemy' ? 'result.lose' : 'result.win');
   else if (st.phase === 'flying') {
     pillText = t('battle.flying');
     pillClass += human ? '' : ' enemy';
@@ -695,7 +706,7 @@ function syncBattleUi(force = false): void {
     pillClass += tank.id === 0 ? '' : ' p2';
   } else if (human) pillText = t('battle.turn.your');
   else {
-    pillText = t('battle.turn.enemy');
+    pillText = st.mode === 'rumble' || tank.team === 0 ? nameFor(tank) : t('battle.turn.enemy');
     pillClass += ' enemy';
   }
   refs.turnPill.className = pillClass;
@@ -711,11 +722,11 @@ function syncBattleUi(force = false): void {
   const soundBtn = app.querySelector('.hud .icon-btn[data-action="sound-toggle"]') as HTMLElement | null;
   if (soundBtn) soundBtn.innerHTML = settings.sound ? ICON_SOUND_ON : ICON_SOUND_OFF;
 
-  const editable = aim && human && !paused && !resultShown;
+  const editable = canControl();
   refs.fire.disabled = !editable;
   refs.weaponBtn.disabled = !editable;
-  refs.driveL.disabled = !editable || tank.emp > 0;
-  refs.driveR.disabled = !editable || tank.emp > 0;
+  refs.driveL.disabled = !editable || tank.fuel <= 0;
+  refs.driveR.disabled = !editable || tank.fuel <= 0;
   refs.angle.disabled = !editable;
   refs.power.disabled = !editable;
   app.querySelectorAll('.fine-btn').forEach((b) => ((b as HTMLButtonElement).disabled = !editable));
@@ -736,7 +747,7 @@ function syncBattleUi(force = false): void {
   refs.fire.querySelector('span')!.textContent = aim && human ? t('battle.fire') : t('battle.aiming');
   refs.sliders.hidden = !slidersOpen;
   const hint = app.querySelector('.drag-hint') as HTMLElement | null;
-  if (hint) hint.style.display = st.turn <= 2 || tutorialStep >= 0 ? '' : 'none';
+  if (hint) hint.style.display = st.turn <= 2 && st.phase === 'aim' && tutorialStep < 0 ? '' : 'none';
   renderStrip();
   syncFuel();
 }
@@ -760,7 +771,7 @@ function renderStrip(): void {
     const pct = Math.max(0, (tk.hp / tk.maxHp) * 100);
     const name = nameFor(tk);
     return `<div class="tank-chip ${tk.alive ? '' : 'dead'} ${tk.id === cur && st.phase !== 'over' ? 'current' : ''}">
-      <div class="tc-top"><span class="tc-name">${name}</span><bdi dir="ltr" class="tc-hp">${tk.hp}</bdi></div>
+      <div class="tc-top"><span class="tc-name" style="color:${tk.paint}">${name}</span><bdi dir="ltr" class="tc-hp">${tk.hp}</bdi></div>
       <div class="tc-bar"><i style="width:${pct}%;background:${pct > 55 ? '#4be0c0' : pct > 28 ? '#ffd166' : '#ff6b6b'}"></i></div>
     </div>`;
   }).join('');
@@ -768,14 +779,14 @@ function renderStrip(): void {
 
 /* ------------------------------------------------------------- overlays */
 
-function showOverlay(kind: OverlayKind, html: string, center = false): void {
+function showOverlay(kind: Exclude<OverlayKind, 'none'>, html: string, center = false): void {
+  tutorialTimer.cancel();
   overlayKind = kind;
-  overlayRoot().innerHTML = `<div class="overlay ${center ? 'center' : ''}" data-overlay="1">${html}</div>`;
+  overlayRoot().innerHTML = `<div class="overlay ${kind === 'tutorial' ? 'coach' : ''} ${center ? 'center' : ''}" data-overlay="1">${html}</div>`;
 }
 
 function showWeapons(): void {
   if (!state || !canControl()) return;
-  overlayKind = 'weapons';
   const tank = currentTank(state);
   const cards = WEAPON_ORDER.map((w) => {
     const def = WEAPONS[w];
@@ -792,7 +803,6 @@ function showWeapons(): void {
 }
 
 function showPause(): void {
-  overlayKind = 'pause';
   showOverlay('pause', `<div class="panel"><h2 style="text-align:center">${t('battle.paused')}</h2><div class="result-actions">
     <button class="btn btn-hot btn-block" data-action="resume">${t('battle.resume')}</button>
     <button class="btn btn-ghost btn-block" data-action="restart-battle">${t('battle.restart')}</button>
@@ -817,7 +827,6 @@ function settingsHTML(): string {
     </div>`;
 }
 function showSettings(): void {
-  overlayKind = 'settings';
   showOverlay('settings', settingsHTML(), true);
   overlayRoot().querySelectorAll('[data-vol]').forEach((el) => {
     el.addEventListener('input', () => {
@@ -838,9 +847,9 @@ function showHowto(): void {
 
 function showResult(): void {
   if (!state) return;
-  overlayKind = 'result';
   const st = state;
-  const player = st.tanks.find((tk) => tk.human && (st.mode !== 'hotseat' || tk.id === 0)) ?? st.tanks[0]!;
+  const winner = st.tanks.find(tk => tk.id === st.winnerTank);
+  const player = st.mode === 'hotseat' && winner ? winner : st.tanks[0]!;
   const acc = player.shots > 0 ? Math.min(100, Math.round((player.hits / player.shots) * 100)) : 0;
   const isCampaign = st.mode === 'campaign';
   let titleKey = 'result.win';
@@ -882,18 +891,20 @@ function showResult(): void {
     }
   } else if (st.mode === 'hotseat') {
     titleKey = st.winner === 'draw' ? 'result.draw' : `result.${st.winner}`;
-    titleClass = st.winner === 'p2' || st.winner === 'p4' ? 'lose' : '';
-    const w = st.tanks.find((tk) => tk.id === st.winnerTank);
-    sub = w ? t('result.vs', { name: nameFor(w) }) : '';
+    // Every hotseat player is human. A victory belongs to the winning seat.
   } else {
     const won = st.winner === 'player';
-    titleKey = won ? 'result.win' : 'result.lose';
-    titleClass = won ? '' : 'lose';
-    const foe = st.tanks.find((x) => !x.human && x.team !== 0);
-    sub = foe ? t('result.vs', { name: nameFor(foe) }) : '';
-    if (won) {
-      campaign.wins += 1;
-      campaign.battles += 1;
+    titleKey = st.winner === 'draw' ? 'result.draw' : won ? 'result.win' : 'result.lose';
+    titleClass = st.winner === 'enemy' ? 'lose' : '';
+    if (st.mode === 'rumble' && !st.teams) {
+      sub = winner ? t('result.winner', { name: nameFor(winner) }) : '';
+    } else if (st.mode === 'duel') {
+      sub = t('result.vs', { name: nameFor(st.tanks[1]!) });
+    }
+    // Unlocks count real quick battles as well as campaign play, never practice.
+    if (!tutorialBattle) {
+      if (won) campaign.wins++;
+      campaign.battles++;
       saveCampaign();
     }
   }
@@ -935,8 +946,6 @@ const TUTORIAL_KEYS = ['tutorial.drive', 'tutorial.aim', 'tutorial.wind', 'tutor
 
 function showTutorialStep(): void {
   if (tutorialStep < 0 || tutorialStep >= TUTORIAL_KEYS.length) return;
-  overlayKind = 'tutorial';
-  if (tutorialStep === 2) tutorialTimer.schedule(() => { if (tutorialStep === 2) { tutorialStep = 3; showTutorialStep(); } }, 2200);
   showOverlay('tutorial', `
     <div class="panel tutorial-card">
       <div class="tutorial-step"><bdi dir="ltr">${tutorialStep + 1}/${TUTORIAL_KEYS.length}</bdi></div>
@@ -946,6 +955,19 @@ function showTutorialStep(): void {
         <button class="btn btn-primary btn-sm" data-action="tutorial-next">${t('tutorial.next')}</button>
       </div>
     </div>`);
+  if (tutorialStep === 2) tutorialTimer.schedule(() => {
+    if (overlayKind === 'tutorial') { tutorialStep = 3; showTutorialStep(); }
+  }, 2200);
+}
+
+function returnToBattle(): void {
+  closeOverlay();
+  if (tutorialStep >= 0 && !paused && !resultShown) showTutorialStep();
+}
+
+function aimed(): void {
+  tutorialAimed = true;
+  advanceTutorial();
 }
 
 function advanceTutorial(): void {
@@ -960,7 +982,9 @@ function advanceTutorial(): void {
 
 function finishTutorial(): void {
   tutorialStep = -1;
+  tutorialTimer.cancel();
   closeOverlay();
+  syncBattleUi(true);
   showToast(t('tutorial.done'));
 }
 
@@ -970,6 +994,7 @@ function doFire(): void {
   if (!state || !canControl()) return;
   synth.unlock();
   const tank = currentTank(state);
+  if (tank.weapon !== 'baby' && (tank.ammo[tank.weapon] ?? 0) <= 0) tank.weapon = 'baby';
   if (tank.weapon === 'shield' || tank.weapon === 'emp') {
     if (!fireWeapon(state, { weapon: tank.weapon })) return;
     vibrate(20, settings.haptics);
@@ -981,7 +1006,7 @@ function doFire(): void {
   vibrate(12, settings.haptics);
   lastTurnKey = '';
   syncBattleUi(true);
-  if (tutorialStep === 3) finishTutorial();
+  if (tutorialStep >= 0) finishTutorial();
 }
 
 function startCampaignStage(stageId: number): void {
@@ -1107,7 +1132,6 @@ function handleAction(action: string, el: HTMLElement): void {
       break;
     case 'open-hotseat':
       synth.click();
-      overlayKind = 'hotseat';
       showOverlay('hotseat', `<div class="panel"><div class="sheet-head"><h2>${t('menu.hotseat')}</h2><button class="btn btn-ghost btn-sm" data-action="close-overlay">${t('common.close')}</button></div>
         <p class="panel-sub">${t('menu.hotseat.desc')}</p>
         <div class="field-label">${t('mode.players')}</div>
@@ -1205,7 +1229,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'close-overlay':
       synth.click();
       if (paused) showPause();
-      else closeOverlay();
+      else returnToBattle();
       break;
     case 'battle-pause':
       if (!state || resultShown) break;
@@ -1219,7 +1243,7 @@ function handleAction(action: string, el: HTMLElement): void {
     case 'resume':
       paused = false;
       synth.click();
-      closeOverlay();
+      returnToBattle();
       lastTurnKey = '';
       syncBattleUi(true);
       presentUpdate();
@@ -1244,7 +1268,8 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!state || !canControl() || !WEAPONS[w]) break;
       synth.click();
       if (w === 'shield' || w === 'emp') {
-        closeOverlay();
+        if (tutorialStep >= 0) finishTutorial();
+        else closeOverlay();
         if (fireWeapon(state, { weapon: w })) {
           vibrate(20, settings.haptics);
           lastTurnKey = '';
@@ -1253,7 +1278,7 @@ function handleAction(action: string, el: HTMLElement): void {
         break;
       }
       currentTank(state).weapon = w;
-      closeOverlay();
+      returnToBattle();
       lastTurnKey = '';
       syncBattleUi(true);
       break;
@@ -1272,8 +1297,9 @@ function handleAction(action: string, el: HTMLElement): void {
       if (!state || !canControl()) break;
       const tk = currentTank(state);
       const d = action.endsWith('plus') ? 1 : -1;
-      if (action.startsWith('angle')) tk.angle = Math.max(0, Math.min(89, tk.angle + d));
+      if (action.startsWith('angle')) tk.angle = Math.max(0, Math.min(90, tk.angle + d));
       else tk.power = Math.max(10, Math.min(100, tk.power + d));
+      aimed();
       synth.turret();
       lastTurnKey = '';
       syncBattleUi(true);
@@ -1369,23 +1395,23 @@ document.addEventListener('click', (e) => {
     if (!(target as HTMLButtonElement).disabled) handleAction(target.dataset.action!, target);
     return;
   }
-  if (e.target === ov && !paused && !(state && state.phase === 'over') && tutorialStep < 0) closeOverlay();
+  if (e.target === ov && !paused && !resultShown) winHooks.__scorchBack?.();
 });
 
 const keysDown = new Set<string>();
 window.addEventListener('keydown', (e) => {
-  if (!state || screen !== 'battle') return;
-  if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') {
-    if (resultShown) return;
-    e.preventDefault();
-    if (overlayOpen()) {
-      const hasResume = !!overlayEl!.querySelector('[data-action="resume"]');
-      if (paused && hasResume) handleAction('resume', app);
-      else handleAction('close-overlay', app);
-    } else if (!paused) handleAction('battle-pause', app);
+  if (e.key === 'Escape') {
+    if (winHooks.__scorchBack?.()) e.preventDefault();
     return;
   }
-  if (overlayOpen() || !canControl()) return;
+  if (!state || screen !== 'battle') return;
+  if (e.key.toLowerCase() === 'p' && !resultShown) {
+    e.preventDefault();
+    if (paused || (overlayOpen() && overlayKind !== 'tutorial')) winHooks.__scorchBack?.();
+    else handleAction('battle-pause', app);
+    return;
+  }
+  if ((overlayOpen() && overlayKind !== 'tutorial') || !canControl()) return;
   const tank = currentTank(state);
   let handled = true;
   switch (e.key) {
@@ -1410,7 +1436,7 @@ window.addEventListener('keydown', (e) => {
       }
       break;
     case 'ArrowUp':
-      tank.angle = Math.min(89, tank.angle + (e.shiftKey ? 5 : 1));
+      tank.angle = Math.min(90, tank.angle + (e.shiftKey ? 5 : 1));
       break;
     case 'ArrowDown':
       tank.angle = Math.max(0, tank.angle - (e.shiftKey ? 5 : 1));
@@ -1431,6 +1457,7 @@ window.addEventListener('keydown', (e) => {
       handled = false;
   }
   if (handled) {
+    if (e.key.startsWith('Arrow')) aimed();
     e.preventDefault();
     keysDown.add(e.key);
     lastTurnKey = '';
@@ -1507,7 +1534,7 @@ function updateFoeIndicator(): void {
   if (!el || !state || !renderer) return;
   const cur = currentTank(state);
   const foes = state.tanks.filter((o) => o.alive && o.team !== cur.team);
-  if (foes.length === 0 || state.phase === 'over' || state.phase === 'flying') {
+  if (foes.length === 0 || state.phase !== 'aim' || slidersOpen) {
     el.hidden = true;
     return;
   }
@@ -1598,9 +1625,7 @@ function showToast(message: string): void {
 /* --------------------------------------------------------------- updates */
 
 function showUpdateDialog(m: VersionManifest): void {
-  overlayKind = 'update';
   const notes = pickUpdateNotes(m, settings.lang)
-    .slice(0, 12)
     .map((line) => `<li><span class="num">✦</span><span>${escapeHtml(line)}</span></li>`)
     .join('');
   const author = typeof m.author === 'string' ? escapeHtml(m.author) : '';
@@ -1634,7 +1659,7 @@ function showUpdateError(reason: string): void {
 function presentUpdate(): void {
   if (!pendingUpdate) return;
   const flying = !!state && state.phase === 'flying';
-  if (!canPresentUpdate({ overlayOpen: overlayOpen(), paused, resultShown, flying })) {
+  if (!canPresentUpdate({ screen, overlayOpen: overlayOpen(), paused, resultShown, flying })) {
     updateTimer.schedule(presentUpdate, 2000);
     return;
   }
@@ -1649,7 +1674,7 @@ function checkNativeUpdate(): void {
     return;
   }
   void checkForUpdate().then((res) => {
-    if (res.status === 'update' && res.manifest) {
+    if (res.status === 'update' && res.manifest && typeof res.manifest.versionName === 'string' && res.manifest.versionName.trim()) {
       pendingUpdate = res.manifest;
       presentUpdate();
     }
@@ -1659,7 +1684,7 @@ function checkNativeUpdate(): void {
 function presentWebUpdate(): void {
   if (!pendingWebVersion) return;
   const flying = !!state && state.phase === 'flying';
-  if (!canPresentUpdate({ overlayOpen: overlayOpen(), paused, resultShown, flying })) {
+  if (!canPresentUpdate({ screen, overlayOpen: overlayOpen(), paused, resultShown, flying })) {
     webTimer.schedule(presentWebUpdate, 5000);
     return;
   }
@@ -1728,7 +1753,7 @@ winHooks.__scorchBack = () => {
       renderMenu();
       return true;
     case 'close-overlay':
-      closeOverlay();
+      returnToBattle();
       return true;
     default:
       return false;

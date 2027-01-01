@@ -28,14 +28,13 @@ export type BackAction =
 /** What Android Back / Esc should do for each window. The result window must go
  *  to the menu (closing it would leave the game stuck with resultShown=true). */
 export function backAction(ctx: BackContext): BackAction {
+  if (ctx.overlay === 'update') return 'update-later';
   if (ctx.screen !== 'battle') {
     if (ctx.overlay !== 'none') return 'close-overlay';
     return ctx.screen === 'menu' ? 'none' : 'menu-main';
   }
   if (ctx.resultShown || ctx.overlay === 'result') return 'quit-menu';
   switch (ctx.overlay) {
-    case 'update':
-      return 'update-later';
     case 'tutorial':
       return 'tutorial-skip';
     case 'settings':
@@ -89,7 +88,12 @@ export class SingleTimer {
   constructor(private set: (fn: () => void, ms: number) => number, private clear: (id: number) => void) {}
   schedule(fn: () => void, ms: number): void {
     this.cancel();
-    this.id = this.set(fn, ms);
+    const id = this.set(() => {
+      if (this.id !== id) return;
+      this.id = null;
+      fn();
+    }, ms);
+    this.id = id;
   }
   cancel(): void {
     if (this.id !== null) {

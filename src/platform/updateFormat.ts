@@ -2,7 +2,8 @@ import type { Lang } from '../i18n';
 import type { VersionManifest } from './updater';
 
 /** Escape remote feed text before it goes into innerHTML. */
-export function escapeHtml(s: string): string {
+export function escapeHtml(s: unknown): string {
+  if (typeof s !== 'string') return '';
   return s
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
@@ -25,6 +26,7 @@ export function pickUpdateNotes(m: VersionManifest, lang: Lang): string[] {
 }
 
 export interface UpdateContext {
+  screen: 'menu' | 'campaign' | 'shop' | 'battle';
   overlayOpen: boolean;
   paused: boolean;
   resultShown: boolean;
@@ -36,5 +38,5 @@ export interface UpdateContext {
  * weapons) or interrupt a shell in flight. It waits until the screen is free.
  */
 export function canPresentUpdate(ctx: UpdateContext): boolean {
-  return !ctx.overlayOpen && !ctx.paused && !ctx.resultShown && !ctx.flying;
+  return (ctx.screen === 'menu' || ctx.screen === 'battle') && !ctx.overlayOpen && !ctx.paused && !ctx.resultShown && !ctx.flying;
 }

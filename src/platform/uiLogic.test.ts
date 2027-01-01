@@ -92,12 +92,14 @@ describe('SingleTimer', () => {
     t.schedule(a, 2000);
     t.schedule(b, 2000); // replaces a
     vi.advanceTimersByTime(2000);
+    expect(t.pending).toBe(false);
     expect(a).not.toHaveBeenCalled();
     expect(b).toHaveBeenCalledTimes(1);
     t.cancel();
     t.schedule(a, 2000);
     t.cancel(); // dismissed
     vi.advanceTimersByTime(4000);
+    expect(t.pending).toBe(false);
     expect(a).not.toHaveBeenCalled();
     vi.useRealTimers();
   });

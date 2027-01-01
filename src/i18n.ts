@@ -104,6 +104,7 @@ export const STRINGS: Dict = {
   'result.shop': { he: 'לחנות', en: 'Depot' },
   'result.rematch': { he: 'קרב נוסף', en: 'Rematch' },
   'result.menu': { he: 'תפריט', en: 'Menu' },
+  'result.winner': { he: 'המנצח הוא {name}', en: '{name} wins' },
   'result.vs': { he: 'מול {name}', en: 'vs {name}' },
   'result.turnsOut': { he: 'נגמרו התורות', en: 'Ran out of turns' },
   'result.towerLost': { he: 'המגדל נפל', en: 'The tower fell' },

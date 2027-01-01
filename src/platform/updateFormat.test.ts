@@ -43,9 +43,15 @@ describe('pickUpdateNotes', () => {
 });
 
 describe('canPresentUpdate', () => {
-  const free = { overlayOpen: false, paused: false, resultShown: false, flying: false };
+  const free = { screen: 'menu' as const, overlayOpen: false, paused: false, resultShown: false, flying: false };
   it('presents only when the screen is free', () => {
     expect(canPresentUpdate(free)).toBe(true);
+    expect(canPresentUpdate({ ...free, screen: 'battle' })).toBe(true);
+    expect(canPresentUpdate({ ...free, screen: 'campaign' })).toBe(false);
+    expect(canPresentUpdate({ ...free, screen: 'shop' })).toBe(false);
+  });
+  it('does not render broken manifest fields', () => {
+    for (const value of [null, undefined, {}, 1]) expect(escapeHtml(value)).toBe('');
   });
   it('never replaces another open window or interrupts a shot', () => {
     expect(canPresentUpdate({ ...free, overlayOpen: true })).toBe(false);

@@ -306,6 +306,7 @@ class TankView {
   private barTex: THREE.CanvasTexture;
   private shield: THREE.Mesh;
   private lastHp = -1;
+  private lastArmor = -1;
   private lastName = '';
   private visAngle = 45;
   private recoil = 0;
@@ -438,8 +439,9 @@ class TankView {
 
   redrawBar(name: string): void {
     const t = this.tank;
-    if (t.hp === this.lastHp && name === this.lastName) return;
+    if (t.hp === this.lastHp && t.armor === this.lastArmor && name === this.lastName) return;
     this.lastHp = t.hp;
+    this.lastArmor = t.armor;
     this.lastName = name;
     const ctx = this.barCtx;
     ctx.clearRect(0, 0, 256, 80);
@@ -681,7 +683,7 @@ export class Renderer {
   private impactX = 0;
   private impactY = 0;
   private lastTurn = 0;
-  private establishLeft = 0;
+
   private spawnXs: number[] = [];
   private hudTop = 0;
   private hudBottom = 0;
@@ -718,6 +720,7 @@ export class Renderer {
     this.key.shadow.mapSize.set(2048, 2048);
     const sc = this.key.shadow.camera;
     sc.left = -420; sc.right = 420; sc.top = 420; sc.bottom = -420; sc.near = 1; sc.far = 2200;
+    sc.updateProjectionMatrix();
     this.key.shadow.bias = -0.0001;
     this.key.shadow.normalBias = 1.5; // kills shadow-acne hatching on the hull
     this.scene.add(this.key, this.key.target);
@@ -746,6 +749,8 @@ export class Renderer {
       new THREE.BufferGeometry(),
       new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.16 }),
     );
+    this.lastTrailLine.geometry.setAttribute('position',
+      new THREE.BufferAttribute(new Float32Array(140 * 3), 3).setUsage(THREE.DynamicDrawUsage));
     this.lastTrailLine.frustumCulled = false;
     this.scene.add(this.lastTrailLine);
 
@@ -803,7 +808,7 @@ export class Renderer {
     this.userZoom = 1;
     this.impactZoom = 0;
     this.lastTurn = 0;
-    this.establishLeft = 0;
+
     this.buildArena();
   }
 
@@ -1375,7 +1380,7 @@ export class Renderer {
       const m = this.bridgeMeshes[i]!;
       m.visible = b.alive;
       m.scale.x = b.x1 - b.x0;
-      m.position.set((b.x0 + b.x1) / 2, Y(b.y) + 3, -10);
+      m.position.set((b.x0 + b.x1) / 2, Y(b.y) - 2.5, -10);
     });
     while (this.lavaMeshes.length < t.lava.length) {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 30), new THREE.MeshBasicMaterial({ color: '#ff5a1e', transparent: true, opacity: 0.92 }));
@@ -1422,7 +1427,8 @@ export class Renderer {
           const v = this.tankViews.get(ev.tankId);
           if (v) v.kick();
           this.sparkBurst(ev.x, ev.y, ev.killed ? '#ff6b6b' : '#ffe0a3', ev.killed ? 22 : 8, 220);
-          this.spawnDamageText(ev.x, ev.y, ev.amount, ev.killed);
+          const victim = state.tanks[ev.tankId]!;
+          this.spawnDamageText(victim.x, victim.y - 92 * TANK_CLASSES[victim.cls].size, ev.amount, ev.killed);
           break;
         }
         case 'burn':
@@ -1504,7 +1510,7 @@ export class Renderer {
     tex.colorSpace = THREE.SRGBColorSpace;
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
     sp.scale.set(60, 27, 1);
-    sp.position.set(x + (Math.random() - 0.5) * 12, Y(y - 118), 24); // start above the name plate
+    sp.position.set(x + (Math.random() - 0.5) * 12, Y(y - 24), 2); // start above the name plate
     sp.renderOrder = 50;
     this.scene.add(sp);
     this.effects.push({ obj: sp, life: 0, max: 1.1, kind: 'text', r: 0 });
@@ -1524,7 +1530,7 @@ export class Renderer {
     const big = r >= 90;
     this.shake = Math.max(this.shake, Math.min(26, 3 + r * 0.12));
     this.flash = Math.max(this.flash, big ? 0.3 : r > 55 ? 0.16 : 0.08);
-    this.impactZoom = 0.5;
+    this.impactZoom = 0.95;
     this.impactX = x;
     this.impactY = y;
     const sy = Math.min(y, state.terrain.y(x));
@@ -1616,7 +1622,7 @@ export class Renderer {
     const { x, y, size } = this.lastCur;
     const pts: Array<[number, number]> = [
       [x - 34 * size, y + 4], [x + 34 * size, y + 4],
-      [x - 34 * size, y - 95], [x + 34 * size, y - 95],
+      [x - 39 * size, y - 95 * size], [x + 39 * size, y - 95 * size],
     ];
     let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
     for (const [wx, wy] of pts) {
@@ -1650,93 +1656,54 @@ export class Renderer {
   private updateCamera(state: GameState, dt: number): void {
     const cur = state.tanks[state.order[state.turnIndex]!]!;
     const size = TANK_CLASSES[cur.cls].size;
-    const minScale = Math.max(this.cssW / 920, this.cssH / 500, 96 / (52 * size));
-    // free vertical area between the real top bar and bottom controls
-    const freeH = Math.max(140, this.cssH - this.hudTop - this.hudBottom);
-    // tank ground sits low in the free area so its name plate clears the top bar
-    const freeMidF = (this.hudTop + freeH * 0.72) / this.cssH;
-    const placeY = (wy: number, sc: number, f: number) => wy - (f - 0.5) * (this.cssH / sc);
-    let targetScale = minScale;
+    const freeH = Math.max(80, this.cssH - this.hudTop - this.hudBottom);
+    const midY = this.hudTop + freeH / 2;
+    const base = Math.max(this.cssW / 920, this.cssH / 500, 1.95);
+    let targetScale = Math.min(base, freeH / (132 * size));
     let tx = cur.x;
-    let focusY = cur.y;
-    let ty = placeY(cur.y, minScale, freeMidF);
+    let centerY = cur.y - 40 * size;
+    const changed = this.lastTurn !== state.turn;
+    this.lastTurn = state.turn;
 
-    if (state.turn !== this.lastTurn) {
-      this.lastTurn = state.turn;
-      this.establishLeft = 1.0;
-    }
-    const foes = state.tanks.filter((o) => o.alive && o.team !== cur.team);
-    foes.sort((a, b) => Math.abs(a.x - cur.x) - Math.abs(b.x - cur.x));
-    const foe = foes[0];
-
-    if (this.establishLeft > 0 && foe) {
-      // Turn start: show both tanks for a beat, then settle on your own.
-      this.establishLeft -= dt;
-      const span = Math.abs(foe.x - cur.x) + 280;
-      targetScale = Math.max(minScale * 0.72, Math.min(this.cssW / span, minScale * 1.4));
-      tx = (cur.x + foe.x) / 2;
-      focusY = (cur.y + foe.y) / 2;
-      ty = placeY(focusY, targetScale, (this.hudTop + freeH * 0.68) / this.cssH);
-    } else if (state.phase === 'aim') {
-      // zoom so the whole tank + plate + first aim dots fit the free area
-      targetScale = Math.max(minScale * 0.85, Math.min(minScale * 1.15, (freeH * 0.62) / 95));
-      if (foe) {
-        const span = Math.abs(foe.x - cur.x) + 220;
-        const fitScale = this.cssW / span;
-        if (fitScale >= minScale) {
-          targetScale = Math.max(minScale, Math.min(targetScale, fitScale));
-          tx = (cur.x + foe.x) / 2;
-          focusY = (cur.y + foe.y) / 2;
-        }
-      }
-      ty = placeY(focusY, targetScale, freeMidF);
-    }
-
-    const flying = state.phase === 'flying';
+    // Fit the whole vertical interval inside the *uncovered* part of the screen.
+    // Use the live shell and a single anchor so a distant shooter can't drag
+    // the camera away from a landing, including a shot that fell short.
+    const framePair = (x: number, y: number, anchor: Tank, impact: boolean) => {
+      const extent = TANK_CLASSES[anchor.cls].size;
+      const top = Math.min(y - 28, anchor.y - (impact ? 145 : 100) * extent);
+      const bottom = Math.max(y + 30, anchor.y + 22);
+      tx = (x + anchor.x) / 2;
+      centerY = (top + bottom) / 2;
+      targetScale = Math.min(base * (impact ? 1.3 : 1),
+        this.cssW / (Math.abs(x - anchor.x) + 150), freeH / (bottom - top + 14));
+    };
+    const nearest = (x: number, tanks: Tank[]) => tanks.reduce((near, t) =>
+      Math.abs(t.x - x) < Math.abs(near.x - x) ? t : near, cur);
     const p = state.projectile ?? state.extra[0];
-    if (flying && p) {
-      // fit shooter + shell + target inside the middle 70% of the width
-      const shooter = state.tanks[p.owner];
-      const foesF = state.tanks.filter((o) => o.alive && shooter && o.team !== shooter.team);
-      foesF.sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x));
-      const target = foesF[0];
-      const xs = [p.x, shooter ? shooter.x : p.x, target ? target.x : p.x];
-      const minX = Math.min(...xs);
-      const maxX = Math.max(...xs);
-      const span = maxX - minX + 220;
-      tx = (minX + maxX) / 2;
-      targetScale = Math.max(minScale * 0.5, Math.min(minScale * 1.3, (this.cssW * 0.7) / span));
-      // late flight (shell descending): anchor on the target ground so the
-      // target area stays in view until the explosion, not empty sky/ground
-      const anchorY = p.vy > 0 && target ? target.y : shooter ? shooter.y : p.y;
-      focusY = (p.y + anchorY) / 2;
-      ty = placeY(focusY, targetScale, (this.hudTop + freeH * 0.6) / this.cssH);
-    }
+    const landing = state.phase === 'flying' && p && p.vy > 0;
     if (this.impactZoom > 0) {
-      // zoom on the impact but keep the nearest tank in the picture
-      const near = foes[0] ?? cur;
-      tx = (this.impactX + near.x) / 2;
-      focusY = (this.impactY + near.y) / 2;
-      const fit = (this.cssW * 0.8) / (Math.abs(this.impactX - near.x) + 180);
-      targetScale = Math.min(targetScale * (1 + this.impactZoom * 0.25), Math.max(minScale * 0.6, fit));
-      ty = placeY(focusY, targetScale, (this.hudTop + freeH * 0.6) / this.cssH);
-      this.impactZoom = Math.max(0, this.impactZoom - dt * 1.4);
+      // Include newly wrecked tanks. Keep the impact framed through the blast.
+      framePair(this.impactX, this.impactY, nearest(this.impactX, state.tanks), true);
+      this.impactZoom = Math.max(0, this.impactZoom - dt);
+    } else if (state.phase === 'flying' && p) {
+      const anchor = landing ? nearest(p.x + p.vx * 0.18, state.tanks.filter(t => t.alive)) : cur;
+      framePair(p.x, p.y, anchor, false);
+    } else {
+      const foe = state.tanks.filter(t => t.alive && t.team !== cur.team)
+        .sort((a, b) => Math.abs(a.x - cur.x) - Math.abs(b.x - cur.x))[0];
+      if (foe && (Math.abs(cur.x - foe.x) + 150) * targetScale < this.cssW &&
+          (Math.abs(cur.y - foe.y) + 146) * targetScale < freeH) {
+        tx = (cur.x + foe.x) / 2;
+        centerY = (cur.y + foe.y) / 2 - 42;
+      }
     }
-    targetScale *= this.userZoom;
-    targetScale = Math.max(0.35, Math.min(4, targetScale));
-
-    const viewW = this.cssW / targetScale;
-    const viewH = this.cssH / targetScale;
-    tx = Math.max(viewW / 2 - 260, Math.min(WORLD.w - viewW / 2 + 260, tx));
-    tx += this.userPanX;
-    ty += this.userPanY;
-    ty = Math.max(-200, Math.min(WORLD.h + 120, ty));
-
-    const k = Math.min(1, dt * 5);
-    this.fx += (tx - this.fx) * k;
-    this.fy += (ty - this.fy) * k;
-    this.scale += (targetScale - this.scale) * Math.min(1, dt * 6);
-
+    targetScale = Math.max(0.32, Math.min(4, targetScale * this.userZoom));
+    const k = changed ? 1 : 1 - Math.exp(-dt * (landing || this.impactZoom > 0 ? 14 : 8));
+    this.scale += (targetScale - this.scale) * k;
+    const viewH = this.cssH / this.scale;
+    const ty = centerY - (midY - this.cssH / 2) / this.scale;
+    this.fx += (tx + this.userPanX - this.fx) * k;
+    this.fy += (ty + this.userPanY - this.fy) * k;
     const dist = viewH / (2 * TAN_HALF);
     const shakeX = this.shake ? (Math.random() - 0.5) * this.shake * 1.4 : 0;
     const shakeY = this.shake ? (Math.random() - 0.5) * this.shake * 1.1 : 0;
@@ -1884,13 +1851,14 @@ export class Renderer {
       this.aimFill.hide();
     }
     if (t.lastTrail && t.lastTrail.length > 1 && state.phase === 'aim' && t.human) {
-      const pos = new Float32Array(t.lastTrail.length * 3);
-      t.lastTrail.forEach((p, i) => {
-        pos[i * 3] = p.x;
-        pos[i * 3 + 1] = Y(p.y);
-        pos[i * 3 + 2] = 1;
-      });
-      this.lastTrailLine.geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      const pos = this.lastTrailLine.geometry.getAttribute('position');
+      const count = Math.min(pos.count, t.lastTrail.length);
+      for (let i = 0; i < count; i++) {
+        const p = t.lastTrail[i]!;
+        pos.setXYZ(i, p.x, Y(p.y), 1);
+      }
+      pos.needsUpdate = true;
+      this.lastTrailLine.geometry.setDrawRange(0, count);
       this.lastTrailLine.visible = true;
     } else {
       this.lastTrailLine.visible = false;

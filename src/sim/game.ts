@@ -505,6 +505,7 @@ function beginTurn(state: GameState, first = false): void {
   // the turn goal counts the player's OWN turns, not every tank's turn
   if (t.human) state.playerTurns++;
   t.shield = false;
+  if (t.weapon === 'shield' || t.weapon === 'emp' || t.ammo[t.weapon] <= 0) t.weapon = 'baby';
   t.aiDrove = false;
   t.driveDir = 0;
   t.driveVel = 0;

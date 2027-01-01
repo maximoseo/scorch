@@ -1,8 +1,12 @@
-"""Build five low-poly Scorch tank classes as GLBs with separate animated parts.
+"""Build five distinct, real-looking low-poly Scorch tank classes as GLBs.
 
 Run: blender --background --python scripts/make-tanks.py
-Outputs public/tanks/<class>.glb and multi-angle check renders in /tmp/tank-check.
-All geometry is original procedural work (no external assets).
+Outputs public/tanks/<class>.glb plus large multi-angle check renders in /tmp/tank-check.
+All geometry is original procedural work. Parts are named for runtime animation:
+Body, Turret, Barrel, Muzzle, Track_L/R, Wheel_L/R#, Marker.
+
+Every part is placed in world space via place(), then parented with an explicit
+local offset so origins (animation pivots) land exactly where intended.
 """
 import bpy
 import math
@@ -14,22 +18,29 @@ OUT = os.path.join(ROOT, "public", "tanks")
 CHECK = "/tmp/tank-check"
 os.makedirs(OUT, exist_ok=True)
 os.makedirs(CHECK, exist_ok=True)
+IDENT = Matrix.Identity(4)
 
-# ---------------------------------------------------------------- materials
+
 def mat(name, color, metallic=0.0, rough=0.6):
     m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     m.use_nodes = True
-    bsdf = m.node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = (*color, 1.0)
-    bsdf.inputs["Metallic"].default_value = metallic
-    bsdf.inputs["Roughness"].default_value = rough
+    b = m.node_tree.nodes.get("Principled BSDF")
+    b.inputs["Base Color"].default_value = (*color, 1.0)
+    b.inputs["Metallic"].default_value = metallic
+    b.inputs["Roughness"].default_value = rough
     return m
 
-PAINT = mat("Paint", (0.8, 0.8, 0.8), 0.15, 0.45)
-TRACK = mat("Track", (0.08, 0.08, 0.09), 0.3, 0.8)
-WHEEL = mat("Wheel", (0.16, 0.16, 0.18), 0.6, 0.4)
-BARREL = mat("Barrel", (0.55, 0.53, 0.5), 0.8, 0.35)
-DETAIL = mat("Detail", (0.1, 0.1, 0.11), 0.4, 0.6)
+
+PAINT = mat("Paint", (0.8, 0.8, 0.8), 0.2, 0.42)
+PAINT_DARK = mat("PaintDark", (0.4, 0.4, 0.4), 0.2, 0.5)
+TRACK = mat("Track", (0.10, 0.10, 0.11), 0.4, 0.75)
+LINK = mat("Link", (0.22, 0.22, 0.24), 0.6, 0.5)
+WHEEL = mat("Wheel", (0.20, 0.20, 0.22), 0.5, 0.45)
+RUBBER = mat("Rubber", (0.06, 0.06, 0.07), 0.1, 0.9)
+BARREL = mat("Barrel", (0.52, 0.50, 0.47), 0.85, 0.32)
+DETAIL = mat("Detail", (0.12, 0.12, 0.13), 0.4, 0.6)
+DECAL = mat("Decal", (0.95, 0.95, 0.95), 0.0, 0.5)
+
 
 def clear():
     bpy.ops.object.select_all(action='SELECT')
@@ -38,30 +49,39 @@ def clear():
         if block.users == 0:
             bpy.data.meshes.remove(block)
 
-def rebase(obj, pivot):
-    """Move mesh data so the object origin sits at pivot (world)."""
-    obj.data.transform(Matrix.Translation(-Vector(pivot)))
-    obj.location = pivot
 
-def box(name, size, loc, material, bevel=0.06, parent=None):
-    bpy.ops.mesh.primitive_cube_add(size=1, location=loc)
+def place(o, world_center, pivot, parent=None, parent_pivot=(0, 0, 0)):
+    """Origin at pivot; geometry stays at world_center; clean local parenting."""
+    if o.data is not None:
+        o.data.transform(Matrix.Translation(Vector(world_center) - Vector(pivot)))
+    if parent is not None:
+        o.parent = parent
+        o.matrix_parent_inverse = IDENT
+        o.location = Vector(pivot) - Vector(parent_pivot)
+    else:
+        o.location = Vector(pivot)
+    bpy.context.view_layer.update()
+
+
+def box(name, size, material, bevel=0.05, rot=None):
+    bpy.ops.mesh.primitive_cube_add(size=1, location=(0, 0, 0))
     o = bpy.context.active_object
     o.name = name
     o.scale = (size[0] / 2, size[1] / 2, size[2] / 2)
-    bpy.ops.object.transform_apply(scale=True)
+    if rot:
+        o.rotation_euler = rot
+    bpy.ops.object.transform_apply(scale=True, rotation=True)
     if bevel:
         m = o.modifiers.new("bev", 'BEVEL')
         m.width = bevel
         m.segments = 2
         bpy.ops.object.modifier_apply(modifier=m.name)
     o.data.materials.append(material)
-    if parent:
-        o.parent = parent
-        o.matrix_parent_inverse = parent.matrix_world.inverted()
     return o
 
-def cyl(name, r, depth, loc, material, axis='Z', verts=14, parent=None):
-    bpy.ops.mesh.primitive_cylinder_add(radius=r, depth=depth, vertices=verts, location=loc)
+
+def cyl(name, r, depth, material, axis='Z', verts=14):
+    bpy.ops.mesh.primitive_cylinder_add(radius=r, depth=depth, vertices=verts, location=(0, 0, 0))
     o = bpy.context.active_object
     o.name = name
     if axis == 'X':
@@ -70,133 +90,194 @@ def cyl(name, r, depth, loc, material, axis='Z', verts=14, parent=None):
         o.rotation_euler = (math.pi / 2, 0, 0)
     bpy.ops.object.transform_apply(rotation=True)
     o.data.materials.append(material)
-    if parent:
-        o.parent = parent
-        o.matrix_parent_inverse = parent.matrix_world.inverted()
     return o
+
 
 def tris(o):
     return sum(len(p.vertices) - 2 for p in o.data.polygons)
 
-# ---------------------------------------------------------------- builder
+
+def track_side(side, sy, p, body, bp):
+    L, H, W, wr = p["trackLen"], p["trackH"], p["trackW"], p["wheelR"]
+    zc = H / 2
+    place(box(f"Track_{side}", (L, W, H), TRACK, bevel=H * 0.42), (0, sy, zc), (0, sy, zc), body, bp)
+    n = p["links"]
+    for i in range(n):
+        x = -L / 2 + H * 0.4 + (i + 0.5) * (L - H * 0.8) / n
+        for zz in (H - 0.06, 0.06):
+            place(box(f"Link_{side}_{i}_{zz:.0f}", (0.28, W + 0.06, 0.16), LINK, bevel=0.02),
+                  (x, sy, zz), (x, sy, zz), body, bp)
+    nw = p["wheels"]
+    for i in range(nw):
+        x = -L / 2 + H * 0.55 + (i + 0.5) * (L - H * 1.1) / nw
+        wc = (x, sy, wr + 0.08)
+        place(cyl(f"Wheel_{side}{i}", wr, W * 0.7, WHEEL, axis='Y', verts=14), wc, wc, body, bp)
+        place(cyl(f"Hub_{side}{i}", wr * 0.4, W * 0.74, RUBBER, axis='Y', verts=10), wc, wc, body, bp)
+    sx = -L / 2 + H * 0.35
+    sc = (sx, sy, zc)
+    place(cyl(f"Sprocket_{side}", wr * 0.95, W * 0.8, WHEEL, axis='Y', verts=12), sc, sc, body, bp)
+    for k in range(8):
+        a = k * math.pi / 4
+        tc = (sx + math.cos(a) * wr * 0.95, sy, zc + math.sin(a) * wr * 0.95)
+        place(box(f"Tooth_{side}{k}", (0.18, W * 0.8, 0.18), LINK, bevel=0.02), tc, tc, body, bp)
+    ix = L / 2 - H * 0.35
+    ic = (ix, sy, zc)
+    place(cyl(f"Idler_{side}", wr * 0.8, W * 0.75, WHEEL, axis='Y', verts=14), ic, ic, body, bp)
+    place(box(f"Guard_{side}", (L * 0.98, W + 0.18, 0.16), PAINT_DARK, bevel=0.03),
+          (0, sy, H + 0.06), (0, sy, H + 0.06), body, bp)
+
+
 def build(cls, p):
     clear()
     s = p["scale"]
     hl, hw, hh = p["hullLen"], p["hullW"], p["hullH"]
-    track_h = p["trackH"]
-    wr = p["wheelR"]
-    tz = hw / 2 + 0.18  # track centre offset (Blender Y)
+    tz = hw / 2 + p["trackW"] / 2 + 0.05
+    th = p["trackH"]
+    hull_z = th + hh / 2 - 0.1
+    bp = (0, 0, hull_z)
 
-    body = box("Body", (hl, hw, hh), (0, 0, track_h + hh / 2), PAINT, bevel=0.1)
-    # sloped glacis plate
-    box("Glacis", (hl * 0.3, hw * 0.96, hh * 0.7), (hl * 0.42, 0, track_h + hh * 0.55), PAINT, bevel=0.05, parent=body)
-    # tracks
-    for side, sy in (("L", tz), ("R", -tz)):
-        t = box(f"Track_{side}", (hl + 0.5, 0.62, track_h), (0, sy, track_h / 2), TRACK, bevel=0.16, parent=body)
-        # road wheels
-        n = 5
-        for i in range(n):
-            x = -hl / 2 + 0.5 + i * (hl - 1.0) / (n - 1)
-            cyl(f"Wheel_{side}{i}", wr, 0.5, (x, sy, wr), WHEEL, axis='Y', verts=12, parent=body)
-    # turret
-    ty = track_h + hh + p["turretR"] * 0.55
-    turret = cyl("Turret", p["turretR"], p["turretR"] * 1.1, (0, 0, ty), PAINT, axis='Z', verts=16)
-    turret.parent = body
-    turret.matrix_parent_inverse = body.matrix_world.inverted()
-    rebase(turret, (0, 0, ty))
-    # barrel (origin at turret centre, points +X)
+    body = box("Body", (hl, hw, hh), PAINT, bevel=0.12)
+    place(body, bp, bp)
+    place(box("Glacis", (hl * 0.34, hw * 0.94, hh * 0.9), PAINT, bevel=0.06, rot=(0, math.radians(-22), 0)),
+          (hl * 0.42, 0, hull_z - hh * 0.12), (hl * 0.42, 0, hull_z - hh * 0.12), body, bp)
+    place(box("Rear", (hl * 0.16, hw * 0.9, hh * 0.7), PAINT_DARK, bevel=0.05),
+          (-hl * 0.46, 0, hull_z), (-hl * 0.46, 0, hull_z), body, bp)
+    for sy in (hw / 2 + 0.02, -hw / 2 - 0.02):
+        place(box(f"Skirt_{sy:.1f}", (hl * 0.7, 0.1, hh * 0.5), PAINT_DARK, bevel=0.02),
+              (0, sy, hull_z - hh * 0.3), (0, sy, hull_z - hh * 0.3), body, bp)
+
+    track_side("L", tz, p, body, bp)
+    track_side("R", -tz, p, body, bp)
+
+    # turret (origin at its centre for yaw)
+    tx = -hl * 0.05
+    ty = th + hh + p["turretH"] * 0.4
+    tp = (tx, 0, ty)
+    tw = p["turretW"]
+    turret = box("Turret", (p["turretLen"], tw, p["turretH"]), PAINT, bevel=0.14)
+    place(turret, tp, tp, body, bp)
+    place(box("Mantlet", (0.5, tw * 0.6, p["turretH"] * 0.7), PAINT_DARK, bevel=0.08),
+          (tx + p["turretLen"] / 2 + 0.1, 0, ty), tp, turret, tp)
+    place(cyl("Hatch", tw * 0.26, 0.22, DETAIL, axis='Z', verts=12),
+          (tx - p["turretLen"] * 0.2, tw * 0.18, ty + p["turretH"] / 2 + 0.08), tp, turret, tp)
+    place(cyl("Antenna", 0.035, p["antenna"], DETAIL, axis='Z', verts=6),
+          (tx - p["turretLen"] * 0.35, -tw * 0.3, ty + p["turretH"] / 2 + p["antenna"] / 2), tp, turret, tp)
+    place(box("Decal", (0.5, 0.04, 0.5), DECAL, bevel=0.0), (tx, tw / 2 + 0.02, ty), tp, turret, tp)
+
+    # barrel (origin at turret centre so it pitches around the breech)
     bl = p["barrelLen"]
-    barrel = cyl("Barrel", p["barrelR"], bl, (bl / 2 + p["turretR"] * 0.6, 0, ty), BARREL, axis='X', verts=12)
-    barrel.parent = turret
-    barrel.matrix_parent_inverse = turret.matrix_world.inverted()
-    rebase(barrel, (0, 0, ty))
-    # muzzle brake
-    mb = cyl("Muzzle", p["barrelR"] * 1.5, 0.4, (bl + p["turretR"] * 0.6, 0, ty), DETAIL, axis='X', verts=12)
-    mb.parent = barrel
-    mb.matrix_parent_inverse = barrel.matrix_world.inverted()
-    rebase(mb, (0, 0, ty))
-    # hatch + detail
-    cyl("Hatch", p["turretR"] * 0.4, 0.25, (-p["turretR"] * 0.3, 0, ty + p["turretR"] * 0.6), DETAIL, axis='Z', verts=12, parent=turret)
+    bx = p["turretLen"] / 2 + 0.2
+    barrel = cyl("Barrel", p["barrelR"], bl, BARREL, axis='X', verts=12)
+    place(barrel, (tx + bx + bl / 2, 0, ty), tp, turret, tp)
+    mb = cyl("Muzzle", p["barrelR"] * 1.6, 0.5, DETAIL, axis='X', verts=12)
+    place(mb, (tx + bx + bl, 0, ty), tp, barrel, tp)
+    for k in range(2):
+        place(box(f"Slot{k}", (0.12, p["barrelR"] * 3.4, p["barrelR"] * 1.2), RUBBER, bevel=0.0),
+              (tx + bx + bl - 0.1 + k * 0.2, 0, ty), tp, barrel, tp)
 
     if cls == "heavy":
-        for sy in (tz + 0.34, -tz - 0.34):
-            box(f"Plate_{sy:.1f}", (hl * 0.8, 0.18, hh * 0.8), (0, sy, track_h + hh / 2), DETAIL, bevel=0.03, parent=body)
+        for sy in (tz + p["trackW"] / 2 + 0.06, -tz - p["trackW"] / 2 - 0.06):
+            place(box(f"Armor_{sy:.1f}", (hl * 0.8, 0.16, hh * 0.8), PAINT_DARK, bevel=0.04),
+                  (0, sy, hull_z), (0, sy, hull_z), body, bp)
+        for sy in (hw * 0.3, -hw * 0.3):
+            place(box(f"Exhaust_{sy:.1f}", (0.3, 0.3, 0.6), DETAIL, bevel=0.03),
+                  (-hl * 0.45, sy, hull_z + hh / 2 + 0.2), (-hl * 0.45, sy, hull_z + hh / 2 + 0.2), body, bp)
     if cls == "artillery":
-        box("Counterweight", (0.7, hw * 0.7, hh * 0.6), (-hl * 0.45, 0, track_h + hh * 0.6), DETAIL, bevel=0.05, parent=body)
+        place(box("Spade", (0.5, hw * 0.8, 0.7), DETAIL, bevel=0.04, rot=(0, math.radians(20), 0)),
+              (-hl * 0.5, 0, hull_z - hh * 0.3), (-hl * 0.5, 0, hull_z - hh * 0.3), body, bp)
+        place(box("Recoil", (1.2, p["barrelR"] * 4, p["barrelR"] * 4), PAINT_DARK, bevel=0.04),
+              (tx + bx + 0.6, 0, ty), tp, barrel, tp)
     if cls == "engineer":
-        arm = box("Crane", (2.2, 0.22, 0.22), (-hl * 0.2, hw * 0.3, track_h + hh + 0.7), DETAIL, bevel=0.03, parent=body)
-        arm.rotation_euler = (0, -0.5, 0)
-        box("Cargo", (1.2, hw * 0.7, 0.7), (-hl * 0.3, 0, track_h + hh + 0.35), PAINT, bevel=0.06, parent=body)
+        place(box("Crane", (2.4, 0.24, 0.24), DETAIL, bevel=0.03, rot=(0, math.radians(-28), 0)),
+              (-hl * 0.15, hw * 0.32, hull_z + hh / 2 + 0.6), (-hl * 0.15, hw * 0.32, hull_z + hh / 2 + 0.6), body, bp)
+        place(box("Cargo", (1.3, hw * 0.7, 0.8), PAINT_DARK, bevel=0.06),
+              (-hl * 0.28, 0, hull_z + hh / 2 + 0.4), (-hl * 0.28, 0, hull_z + hh / 2 + 0.4), body, bp)
+        place(box("Blade", (0.2, hw * 1.1, hh * 0.7), DETAIL, bevel=0.04, rot=(0, math.radians(12), 0)),
+              (hl * 0.52, 0, hull_z - hh * 0.35), (hl * 0.52, 0, hull_z - hh * 0.35), body, bp)
     if cls == "scout":
-        box("Antenna", (0.05, 0.05, 1.4), (-hl * 0.35, hw * 0.3, track_h + hh + 0.7), DETAIL, bevel=0.0, parent=body)
+        place(cyl("Antenna2", 0.03, 1.8, DETAIL, axis='Z', verts=6),
+              (-hl * 0.3, hw * 0.3, hull_z + hh / 2 + 0.9), (-hl * 0.3, hw * 0.3, hull_z + hh / 2 + 0.9), body, bp)
+        place(box("Rack", (0.8, hw * 0.6, 0.3), DETAIL, bevel=0.03),
+              (-hl * 0.35, 0, hull_z + hh / 2 + 0.15), (-hl * 0.35, 0, hull_z + hh / 2 + 0.15), body, bp)
 
-    # marker mount point above the tank
-    bpy.ops.object.empty_add(location=(0, 0, ty + p["turretR"] + 1.2))
+    bpy.ops.object.empty_add(location=(0, 0, 0))
     mk = bpy.context.active_object
     mk.name = "Marker"
-    mk.parent = body
-    mk.matrix_parent_inverse = body.matrix_world.inverted()
+    place(mk, (0, 0, ty + p["turretH"] + 1.4), (0, 0, ty + p["turretH"] + 1.4), body, bp)
 
-    # scale whole assembly to world-friendly size (x10)
+    # Bake the world scale uniformly into every part's geometry AND location so
+    # the hierarchy stays consistent (node scales remain 1; pivots stay correct).
+    U = 10 * s
     for o in bpy.data.objects:
-        if o.parent is None:
-            o.scale = (10 * s, 10 * s, 10 * s)
-    bpy.ops.object.select_all(action='SELECT')
-    bpy.ops.object.transform_apply(scale=True)
+        if o.type == 'MESH' and o.data is not None:
+            o.data.transform(Matrix.Scale(U, 4))
+        o.location = Vector(o.location) * U
+    bpy.context.view_layer.update()
 
     total = sum(tris(o) for o in bpy.data.objects if o.type == 'MESH')
     print(f"[tank] {cls}: {total} triangles")
     assert total < 15000, f"{cls} over budget: {total}"
-
     bpy.ops.object.select_all(action='SELECT')
     path = os.path.join(OUT, f"{cls}.glb")
-    bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True,
-                              export_apply=True, export_yup=True)
+    bpy.ops.export_scene.gltf(filepath=path, export_format='GLB', use_selection=True, export_apply=True, export_yup=True)
     print(f"[tank] wrote {path} ({os.path.getsize(path)} bytes)")
-    return total
+
 
 def render_checks(cls):
-    # four angles, Cycles CPU, tiny + fast
     scene = bpy.context.scene
     scene.render.engine = 'CYCLES'
-    scene.cycles.samples = 12
+    scene.cycles.samples = 20
     scene.cycles.device = 'CPU'
-    scene.render.resolution_x = 300
-    scene.render.resolution_y = 220
-    scene.render.film_transparent = False
+    scene.render.resolution_x = 560
+    scene.render.resolution_y = 400
     world = bpy.data.worlds.get("World") or bpy.data.worlds.new("World")
     scene.world = world
     world.use_nodes = True
     bg = world.node_tree.nodes.get("Background")
-    bg.inputs[0].default_value = (0.05, 0.05, 0.08, 1)
+    bg.inputs[0].default_value = (0.06, 0.06, 0.09, 1)
     bg.inputs[1].default_value = 1.0
-    # key light
-    bpy.ops.object.light_add(type='SUN', location=(40, -40, 60))
+    bpy.ops.object.light_add(type='SUN', location=(50, -50, 70))
     sun = bpy.context.active_object
-    sun.data.energy = 3.0
-    sun.rotation_euler = (math.radians(50), 0, math.radians(35))
+    sun.data.energy = 3.5
+    sun.rotation_euler = (math.radians(52), 0, math.radians(38))
+    bpy.ops.object.light_add(type='SUN', location=(-40, 50, 30))
+    rim = bpy.context.active_object
+    rim.data.energy = 1.6
+    rim.rotation_euler = (math.radians(70), 0, math.radians(210))
     views = {
-        "side": ((0, -90, 22), (math.radians(90), 0, 0)),
-        "front": ((90, 0, 22), (math.radians(90), 0, math.radians(90))),
-        "top": ((0, 0, 95), (0, 0, 0)),
-        "iso": ((60, -60, 45), (math.radians(60), 0, math.radians(45))),
+        "side": ((0, -210, 42), (math.radians(90), 0, 0)),
+        "front": ((210, 0, 42), (math.radians(90), 0, math.radians(90))),
+        "top": ((0, 0, 230), (0, 0, 0)),
+        "iso": ((150, -150, 100), (math.radians(60), 0, math.radians(45))),
     }
     for name, (loc, rot) in views.items():
         bpy.ops.object.camera_add(location=loc, rotation=rot)
         cam = bpy.context.active_object
-        cam.data.lens = 50
+        cam.data.lens = 55
         scene.camera = cam
         scene.render.filepath = os.path.join(CHECK, f"{cls}_{name}.png")
         bpy.ops.render.render(write_still=True)
         bpy.data.objects.remove(cam)
     bpy.data.objects.remove(sun)
+    bpy.data.objects.remove(rim)
+
 
 CLASSES = {
-    "standard": dict(scale=1.0, hullLen=4.6, hullW=2.2, hullH=1.0, turretR=1.0, barrelLen=3.0, barrelR=0.16, wheelR=0.55, trackH=1.0),
-    "scout": dict(scale=0.9, hullLen=4.0, hullW=1.9, hullH=0.8, turretR=0.8, barrelLen=2.6, barrelR=0.12, wheelR=0.48, trackH=0.9),
-    "heavy": dict(scale=1.15, hullLen=5.2, hullW=2.6, hullH=1.2, turretR=1.2, barrelLen=3.2, barrelR=0.22, wheelR=0.62, trackH=1.2),
-    "artillery": dict(scale=1.0, hullLen=4.6, hullW=2.2, hullH=1.0, turretR=1.15, barrelLen=4.3, barrelR=0.18, wheelR=0.55, trackH=1.0),
-    "engineer": dict(scale=1.04, hullLen=4.6, hullW=2.2, hullH=1.0, turretR=0.95, barrelLen=2.4, barrelR=0.16, wheelR=0.55, trackH=1.0),
+    "standard": dict(scale=1.0, hullLen=4.6, hullW=2.2, hullH=1.0, trackLen=5.0, trackH=1.1, trackW=0.7,
+                     wheelR=0.46, wheels=5, links=9, turretLen=2.0, turretW=1.5, turretH=0.9,
+                     barrelLen=3.0, barrelR=0.16, antenna=1.2),
+    "scout": dict(scale=0.88, hullLen=3.8, hullW=1.8, hullH=0.8, trackLen=4.2, trackH=0.9, trackW=0.55,
+                  wheelR=0.4, wheels=4, links=8, turretLen=1.5, turretW=1.2, turretH=0.7,
+                  barrelLen=2.4, barrelR=0.11, antenna=1.8),
+    "heavy": dict(scale=1.18, hullLen=5.4, hullW=2.7, hullH=1.25, trackLen=5.9, trackH=1.35, trackW=0.9,
+                  wheelR=0.55, wheels=6, links=11, turretLen=2.5, turretW=1.9, turretH=1.1,
+                  barrelLen=3.2, barrelR=0.24, antenna=0.9),
+    "artillery": dict(scale=1.0, hullLen=4.8, hullW=2.2, hullH=1.0, trackLen=5.2, trackH=1.1, trackW=0.7,
+                      wheelR=0.46, wheels=5, links=9, turretLen=1.7, turretW=1.4, turretH=0.8,
+                      barrelLen=5.0, barrelR=0.17, antenna=1.0),
+    "engineer": dict(scale=1.05, hullLen=4.8, hullW=2.3, hullH=1.05, trackLen=5.2, trackH=1.15, trackW=0.75,
+                     wheelR=0.48, wheels=5, links=9, turretLen=1.8, turretW=1.5, turretH=0.85,
+                     barrelLen=2.2, barrelR=0.15, antenna=1.1),
 }
 
 if __name__ == "__main__":

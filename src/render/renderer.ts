@@ -409,6 +409,11 @@ class TankView {
     this.lastName = name;
     const ctx = this.barCtx;
     ctx.clearRect(0, 0, 256, 80);
+    // dark plate so names/health read on bright skies (snow)
+    ctx.fillStyle = 'rgba(8,6,14,0.6)';
+    ctx.beginPath();
+    ctx.roundRect(24, 6, 208, 70, 14);
+    ctx.fill();
     ctx.font = '700 30px Rubik, system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.lineWidth = 6;
@@ -801,17 +806,22 @@ export class Renderer {
           vec2 p = vUv*vec2(aspect,1.0);
           vec2 sp = vec2(sunPos.x, 1.0-sunPos.y)*vec2(aspect,1.0);
           float d = distance(p,sp);
-          col += sun * (0.45*exp(-d*4.0) + 0.18*exp(-d*1.5));
-          float disc = smoothstep(0.085, 0.06, d);
-          col = mix(col, sun*1.35 + 0.18, disc);
-          // three layered cloud bands across the free sky
-          float cl = fbm(vUv*vec2(aspect*2.5,2.6) + vec2(2.0, t*1.2));
-          float band1 = smoothstep(0.26,0.36,t)*smoothstep(0.50,0.40,t);
-          float band2 = smoothstep(0.44,0.54,t)*smoothstep(0.70,0.58,t);
-          float band3 = smoothstep(0.62,0.70,t)*smoothstep(0.86,0.76,t);
-          float mask = max(band1, max(band2, band3));
-          vec3 cloudCol = mix(col, sun, 0.4) + (night>0.5 ? -0.05 : 0.10);
-          col = mix(col, cloudCol, smoothstep(0.42,0.72,cl)*mask*0.85);
+          // glow kept tight around the sun so the sky palette stays saturated
+          col += sun * (0.4*exp(-d*5.5) + 0.06*exp(-d*3.0));
+          float disc = smoothstep(0.055, 0.04, d);
+          col = mix(col, sun*1.3 + 0.15, disc);
+          // long thin cloud bands, noise stretched horizontally, lit lower edge
+          float cn = fbm(vUv*vec2(aspect*1.3, 9.0) + vec2(3.0, 0.0));
+          float c1 = 0.30 + cn*0.035;
+          float c2 = 0.46 + cn*0.045;
+          float c3 = 0.60 + cn*0.035;
+          float band = max(smoothstep(0.022,0.0,abs(t-c1)), max(smoothstep(0.028,0.0,abs(t-c2)), smoothstep(0.02,0.0,abs(t-c3))));
+          vec3 cloudCol = mix(col, sun, 0.5) + (night>0.5 ? -0.04 : 0.12);
+          col = mix(col, cloudCol, band*0.75);
+          float edge = smoothstep(0.0,0.012,t-c1)*smoothstep(0.05,0.012,t-c1)
+                     + smoothstep(0.0,0.014,t-c2)*smoothstep(0.06,0.014,t-c2)
+                     + smoothstep(0.0,0.012,t-c3)*smoothstep(0.05,0.012,t-c3);
+          col += sun * edge * (night>0.5 ? 0.05 : 0.14);
           if (night>0.5) {
             vec2 g = floor(vUv*vec2(220.0,120.0));
             float s = step(0.992, hash(g));
@@ -881,9 +891,10 @@ export class Renderer {
       this.ridges.add(m);
     };
     const midColor = '#' + hex(a.ridgeFar).lerp(hex(a.ridgeNear), 0.5).getHexString();
-    ridge(-560, -250, 150, a.ridgeFar, 1);
-    ridge(-430, -320, 120, midColor, 2.5);
-    ridge(-300, -380, 100, a.ridgeNear, 4);
+    // crests sit ~10-20% of screen height above the ground line in both views
+    ridge(-560, 430, 165, a.ridgeFar, 1);
+    ridge(-430, 465, 130, midColor, 2.5);
+    ridge(-300, 495, 100, a.ridgeNear, 4);
 
     // sky life: a distant plane with a contrail and a small bird flock
     this.skyLife.clear();
@@ -1151,20 +1162,6 @@ export class Renderer {
       this.detail.add(line);
       this.strataLines.push({ line, offset });
     }
-    // small roots near the surface
-    const rootPts: number[] = [];
-    for (let i = 0; i < 26; i++) {
-      const x = rnd(i + 500) * WORLD.w;
-      const d = 4 + rnd(i + 600) * 16;
-      rootPts.push(x, 0, 1.5, x + (rnd(i + 700) - 0.5) * 10, -d, 1.5);
-    }
-    const rootGeo = new THREE.BufferGeometry();
-    rootGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(rootPts), 3));
-    const roots = new THREE.LineSegments(rootGeo, new THREE.LineBasicMaterial({ color: '#3a2a1c', transparent: true, opacity: 0.5, fog: false }));
-    roots.name = 'roots';
-    roots.userData.base = new Float32Array(rootPts);
-    roots.frustumCulled = false;
-    this.detail.add(roots);
     // per-arena features in the cut face
     if (this.arena === 'volcano') {
       const pts: number[] = [];
@@ -1548,8 +1545,8 @@ export class Renderer {
     let targetScale = minScale;
     let tx = cur.x;
     let focusY = cur.y;
-    // Ground line high enough that the battlefield (not sky) fills the free area.
-    let ty = cur.y + (this.cssH / minScale) * 0.09;
+    // Ground line near 56% of the screen: sky above, battlefield below, dock clear.
+    let ty = cur.y - (this.cssH / minScale) * 0.06;
 
     if (state.turn !== this.lastTurn) {
       this.lastTurn = state.turn;
@@ -1566,7 +1563,7 @@ export class Renderer {
       targetScale = Math.max(minScale * 0.72, Math.min(this.cssW / span, minScale * 1.4));
       tx = (cur.x + foe.x) / 2;
       focusY = (cur.y + foe.y) / 2;
-      ty = focusY + (this.cssH / targetScale) * 0.05;
+      ty = focusY - (this.cssH / targetScale) * 0.03;
     } else if (state.phase === 'aim') {
       targetScale = minScale * 1.12; // larger tank while aiming
       if (foe) {
@@ -1578,7 +1575,7 @@ export class Renderer {
           focusY = (cur.y + foe.y) / 2;
         }
       }
-      ty = focusY + (this.cssH / targetScale) * 0.09;
+      ty = focusY - (this.cssH / targetScale) * 0.06;
     }
 
     const flying = state.phase === 'flying';

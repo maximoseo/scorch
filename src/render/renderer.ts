@@ -4,7 +4,7 @@ import { ARENAS, type ArenaId } from '../sim/arenas';
 import type { GameEvent, GameState, Projectile, Tank } from '../sim/game';
 import { previewArc } from '../sim/game';
 import { TANK_CLASSES, MARKER_SHAPES } from '../sim/tanks';
-import { WORLD } from '../sim/terrain';
+import { Terrain, WORLD } from '../sim/terrain';
 import { WEAPONS, type WeaponId } from '../sim/weapons';
 
 /** World y grows downward; three.js y grows up. */
@@ -1153,7 +1153,8 @@ export class Renderer {
     if (this.terrainTop) this.scene.remove(this.terrainTop);
     if (this.rim) this.scene.remove(this.rim);
     const cols = SAMPLES + 2;
-    this.origH = new Float32Array(SAMPLES);
+    // A resumed battle can already contain several overlapping craters.
+    this.origH = Terrain.generate(this.seed, this.arena).h;
     this.surface = new Float32Array(SAMPLES);
     const rows = 8;
     const pos = new Float32Array(cols * rows * 3);
@@ -1194,9 +1195,10 @@ export class Renderer {
     }
     const topGeo = new THREE.BufferGeometry();
     topGeo.setAttribute('position', new THREE.BufferAttribute(topPos, 3));
+    topGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(topPos.length), 3));
     topGeo.setIndex(topIdx);
     topGeo.computeVertexNormals();
-    this.terrainTop = new THREE.Mesh(topGeo, new THREE.MeshStandardMaterial({ color: ARENAS[this.arena].strata[0], roughness: 1, fog: false }));
+    this.terrainTop = new THREE.Mesh(topGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, fog: false }));
     this.terrainTop.receiveShadow = true;
     this.scene.add(this.terrainTop);
 
@@ -1323,49 +1325,48 @@ export class Renderer {
     this.surface.set(t.h);
     const a = ARENAS[this.arena];
     const { pos, col, cols, rows } = this.terrainGeo;
-    const cTop = hex(a.strata[0]), cEarth = hex(a.strata[1]), cRock = hex(a.strata[2]), cFresh = hex(a.strata[3]);
-    // duplicated depths create crisp seams between strata bands
-    const depths = [0, 18, 18, 70, 70, 180, 420, 2200];
-    const band = [0, 0, 1, 1, 2, 2, 2, 2];
+    const top = hex(a.strata[0]), earth = hex(a.strata[1]).multiplyScalar(0.9);
+    const rock = hex(a.strata[2]).multiplyScalar(0.8);
+    const exposed = hex(a.strata[1]).lerp(hex(a.strata[3]), 0.16);
+    const lip = exposed.clone().lerp(top, 0.34);
+    const topPos = this.terrainTop.geometry.attributes.position as THREE.BufferAttribute;
+    const topCol = this.terrainTop.geometry.attributes.color as THREE.BufferAttribute;
+    const light = new THREE.Color(), shadow = new THREE.Color(), face = new THREE.Color();
     for (let i = 0; i < cols; i++) {
       const j = sampleIndex(i);
       const x = columnX(i);
       const surf = t.h[j]!;
-      this.origH[j] = this.origH[j] || surf;
-      const carved = surf > this.origH[j]! + 3;
+      // Feather only the soil thickness and colour. The mesh, cap and rim
+      // all follow the unfiltered collision samples, including steep cuts.
+      const cut = soilExposure(t.h, this.origH, j);
+      const base = Math.min(surf, this.origH[j]!);
+      const soilY = surf + 18 - 15 * cut;
+      const earthY = Math.max(soilY + 6, base + 70);
+      // Duplicate the boundaries so adjacent layers share an exact edge.
+      const heights = [surf, soilY, soilY, earthY, earthY, Math.max(earthY + 1, base + 180),
+        Math.max(earthY + 2, base + 420), WORLD.h + 1200];
+      light.lerpColors(top, lip, cut);
+      shadow.lerpColors(top, exposed, cut);
+      face.lerpColors(earth, exposed, cut).multiplyScalar(1 + 0.22 * cut);
+      const colors = [light, shadow, face, earth, rock, rock, rock, rock];
       for (let r = 0; r < rows; r++) {
         const v = (i * rows + r) * 3;
-        // Excavate the original strata. Extruding a full topsoil band under
-        // each circular notch produced a dark round lobe below the tracks.
-        const freshEdge = surf + 2;
-        const depth = carved && r > 0
-          ? Math.max(freshEdge, this.origH[j]! + depths[r]!)
-          : surf + depths[r]!;
-        const wy = Math.min(WORLD.h + 1200, depth);
         pos[v] = x;
-        pos[v + 1] = Y(wy);
-        const b = band[r]!;
-        const c = b === 0 ? (carved ? cFresh : cTop) : b === 1 ? cEarth : cRock;
-        const shade = 1 - b * 0.1;
-        col[v] = c.r * shade;
-        col[v + 1] = c.g * shade;
-        col[v + 2] = c.b * shade;
+        pos[v + 1] = Y(heights[r]!);
+        colors[r]!.toArray(col, v);
+      }
+      for (let side = 0; side < 2; side++) {
+        topPos.setXYZ(i * 2 + side, x, Y(surf), -70 * side);
+        topCol.setXYZ(i * 2 + side, light.r, light.g, light.b);
       }
     }
     (this.terrainMesh.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.terrainMesh.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
     this.terrainMesh.geometry.computeVertexNormals();
 
-    const topPos = this.terrainTop.geometry.attributes.position as THREE.BufferAttribute;
-    for (let i = 0; i < cols; i++) {
-      const x = columnX(i);
-      const sy = Y(t.h[sampleIndex(i)]!);
-      topPos.setXYZ(i * 2, x, sy, 0);
-      topPos.setXYZ(i * 2 + 1, x, sy, -70);
-    }
     topPos.needsUpdate = true;
+    topCol.needsUpdate = true;
     this.terrainTop.geometry.computeVertexNormals();
-    (this.terrainTop.material as THREE.MeshStandardMaterial).color.set(carvedTopColor(t, this.origH, a.strata[0], a.strata[3]));
 
     const rimPos = this.rim.geometry.attributes.position as THREE.BufferAttribute;
     for (let i = 0; i < cols; i++) rimPos.setXYZ(i, columnX(i), Y(t.h[sampleIndex(i)]!), 1);
@@ -1518,7 +1519,7 @@ export class Renderer {
           if (v) v.kick();
           this.sparkBurst(ev.x, ev.y, ev.killed ? '#ff6b6b' : '#ffe0a3', ev.killed ? 22 : 8, 220);
           const victim = state.tanks[ev.tankId]!;
-          this.spawnDamageText(victim.x, victim.y - (victim.cls === 'artillery' ? 106 : 92) * TANK_CLASSES[victim.cls].size, ev.amount, ev.killed);
+          this.spawnDamageText(victim.x, victim.y - (victim.cls === 'artillery' ? 106 : 92) * TANK_CLASSES[victim.cls].size, ev);
           break;
         }
         case 'burn':
@@ -1583,23 +1584,52 @@ export class Renderer {
     }
   }
 
-  private spawnDamageText(x: number, y: number, amount: number, killed: boolean): void {
+  private spawnDamageText(x: number, y: number, { hpLost, armorLost, killed }: Extract<GameEvent, { type: 'damage' }>): void {
     const c = document.createElement('canvas');
-    c.width = 160;
+    c.width = 320;
     c.height = 72;
     const ctx = c.getContext('2d')!;
-    ctx.font = '900 46px Rubik, system-ui, sans-serif';
-    ctx.textAlign = 'center';
+    const hp = hpLost ? `-${hpLost}${killed ? ' ✕' : ''}` : '';
+    const armor = String(armorLost);
+    const hpFont = '900 46px Rubik, system-ui, sans-serif';
+    const armorFont = '900 34px Rubik, system-ui, sans-serif';
+    ctx.direction = 'ltr';
+    ctx.font = hpFont;
+    const hpWidth = ctx.measureText(hp).width;
+    ctx.font = armorFont;
+    const armorWidth = armorLost ? 36 + ctx.measureText(armor).width : 0;
+    const gap = hpLost && armorLost ? 16 : 0;
+    const left = (c.width - hpWidth - gap - armorWidth) / 2;
     ctx.lineWidth = 9;
+    ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(8,6,14,0.9)';
-    const txt = killed ? `-${amount} ✕` : `-${amount}`;
-    ctx.strokeText(txt, 80, 50);
-    ctx.fillStyle = killed ? '#ff6b6b' : '#ffe0a3';
-    ctx.fillText(txt, 80, 50);
+    if (hpLost) {
+      ctx.font = hpFont;
+      ctx.strokeText(hp, left, 50);
+      ctx.fillStyle = killed ? '#ff6b6b' : '#ffe0a3';
+      ctx.fillText(hp, left, 50);
+    }
+    if (armorLost) {
+      // Draw the shield directly so it also works on WebViews without emoji.
+      ctx.translate(left + hpWidth + gap, 0);
+      ctx.fillStyle = '#aee4ff';
+      ctx.beginPath();
+      ctx.moveTo(0, 23);
+      ctx.lineTo(13, 18);
+      ctx.lineTo(26, 23);
+      ctx.quadraticCurveTo(27, 43, 13, 51);
+      ctx.quadraticCurveTo(-1, 43, 0, 23);
+      ctx.closePath();
+      ctx.stroke();
+      ctx.fill();
+      ctx.font = armorFont;
+      ctx.strokeText(armor, 36, 47);
+      ctx.fillText(armor, 36, 47);
+    }
     const tex = new THREE.CanvasTexture(c);
     tex.colorSpace = THREE.SRGBColorSpace;
     const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-    sp.scale.set(60, 27, 1);
+    sp.scale.set(120, 27, 1);
     sp.position.set(x + (Math.random() - 0.5) * 12, Y(y - 24), 2); // start above the name plate
     sp.renderOrder = 50;
     this.scene.add(sp);
@@ -2049,8 +2079,15 @@ export class Renderer {
   }
 }
 
-function carvedTopColor(t: GameState['terrain'], orig: Float32Array, top: string, fresh: string): string {
-  let carved = 0;
-  for (let i = 0; i < t.cols; i += 8) if (t.h[i]! > orig[i]! + 3) carved++;
-  return carved > t.cols / 40 ? fresh : top;
+/** A small triangular filter fades the bright topsoil into exposed earth
+ *  even when a blast removes an entire layer in one heightmap column. */
+function soilExposure(surface: Float32Array, original: Float32Array, center: number): number {
+  const radius = 6;
+  let sum = 0, weights = 0;
+  for (let j = Math.max(0, center - radius); j <= Math.min(center + radius, surface.length - 1); j++) {
+    const weight = radius + 1 - Math.abs(j - center);
+    sum += weight * THREE.MathUtils.smoothstep(surface[j]! - original[j]!, 0, 18);
+    weights += weight;
+  }
+  return sum / weights;
 }

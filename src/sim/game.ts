@@ -113,7 +113,7 @@ export type GameEvent =
   | { type: 'fire'; x: number; y: number; weapon: WeaponId; owner: number }
   | { type: 'split'; x: number; y: number; count: number }
   | { type: 'explode'; x: number; y: number; radius: number; weapon: WeaponId; small: boolean }
-  | { type: 'damage'; tankId: number; amount: number; x: number; y: number; killed: boolean }
+  | { type: 'damage'; tankId: number; amount: number; hpLost: number; armorLost: number; x: number; y: number; killed: boolean }
   | { type: 'shield'; tankId: number }
   | { type: 'burn'; tankId: number; x: number; y: number }
   | { type: 'fall'; tankId: number; x: number; y: number }
@@ -728,7 +728,7 @@ function applyDamage(
   dmg = Math.min(tank.hp, dmg);
   tank.hp -= dmg;
   const killed = tank.hp <= 0;
-  emit(state, { type: 'damage', tankId: tank.id, amount: dmg + absorbed, x, y, killed });
+  emit(state, { type: 'damage', tankId: tank.id, amount: dmg + absorbed, hpLost: dmg, armorLost: absorbed, x, y, killed });
   if (attackerId >= 0 && attackerId !== tank.id) {
     const attacker = state.tanks[attackerId];
     if (attacker && attacker.team !== tank.team) {

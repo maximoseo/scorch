@@ -1,3 +1,4 @@
+import { clearAngle, support } from './contact';
 import { chooseAiShot, planAiDrive, type AiTank, type AiWorld } from './ai';
 import { ARENAS, type ArenaId } from './arenas';
 import { airstrikeBombs, predictImpactX, rebound, splitMirv, steerHoming, stepRoller, barrelTip, clamp, launchSpeed, DEG } from './ballistics';
@@ -44,6 +45,7 @@ export interface Tank {
   tilt: number;
   fallVy: number | null;
   fallFrom: number;
+  slideTo?: number;
   aiDrive: { dir: -1 | 1; left: number; stuck?: number } | null;
   aiDrove: boolean;
   aiMemory: AiTank['aiMemory'];
@@ -491,6 +493,7 @@ export function createBattle(opts: BattleOptions): GameState {
     nextId: 1,
     acc: 0,
   };
+  for (const tank of tanks) tank.prevY = tank.y = support(tank, terrain);
   beginTurn(state, true);
   return state;
 }
@@ -601,6 +604,7 @@ export function fireWeapon(
   if (weapon === 'shield' && (t.ammo.shield ?? 0) <= 0) return false;
   if (weapon === 'emp' && (t.ammo.emp ?? 0) <= 0) return false;
 
+  t.angle = clearAngle(t, state.terrain, t.angle);
   t.weapon = weapon;
   t.driveDir = 0;
   t.driveVel = 0;
@@ -772,7 +776,27 @@ function explode(
   } else {
     const cy = Math.min(WORLD.h - 8, Math.max(y, state.terrain.y(x) - radius * 0.35));
     const broken = state.terrain.carve(x, cy, radius * 0.88);
-    for (const b of broken) emit(state, { type: 'bridge', x0: b.x0, x1: b.x1, y: b.y });
+    for (const b of broken) {
+      emit(state, { type: 'bridge', x0: b.x0, x1: b.x1, y: b.y });
+      // A fatal bridge collapse resolves with the deck. The wreck sinks
+      // to the ravine floor while its visual pose follows the track bed.
+      for (const rider of state.tanks) {
+        if (rider.alive && rider.x >= b.x0 && rider.x <= b.x1 && rider.fallVy === null &&
+            Math.abs(rider.y - b.y) < 2 && state.terrain.y(rider.x) - b.y > 140) {
+          rider.y = state.terrain.y(rider.x);
+          // Flatten the impact bed, keeping both centre samples identical
+          // when the bridge midpoint lies between heightmap columns.
+          const bed = Math.max(state.terrain.h[Math.floor(rider.x/WORLD.step)], state.terrain.h[Math.ceil(rider.x/WORLD.step)]);
+          const half = 25 * TANK_CLASSES[rider.cls].size;
+          for (let i = Math.floor((rider.x-half)/WORLD.step); i <= Math.ceil((rider.x+half)/WORLD.step); i++) {
+            state.terrain.h[i] = Math.max(bed, state.terrain.h[i]);
+          }
+          rider.y = state.terrain.y(rider.x);
+          emit(state, { type:'fall', tankId:rider.id, x:rider.x, y:rider.y });
+          applyDamage(state, rider, 999, ownerId, x, y, true);
+        }
+      }
+    }
   }
 
   if (def.kind === 'napalm' && !small) {
@@ -836,24 +860,36 @@ function explode(
     if (b.alive && Math.hypot(b.x - x, b.y - y) < radius * 1.15) explodeBarrel(state, b, ownerId);
   }
 
-  for (const b of state.barrels) if (b.alive) b.y = state.terrain.y(b.x);
-  for (const c of state.crates) if (c.landed) c.y = state.terrain.y(c.x) - 8;
-  if (state.tower) state.tower.y = state.terrain.y(state.tower.x);
-  // Wrecks also rest on the reshaped ground, including after later blasts.
+  // A shallow pocket directly under both tracks crushes to a level bed
+  // under the load. Deeper collapses release the suspension into free fall.
+  const soil = state.terrain;
+  for (const tank of state.tanks) {
+    const bed = soil.y(tank.x);
+    if (tank.fallVy !== null || bed <= tank.y + 2 || bed > tank.y + 20 ||
+        Math.abs(tank.x - x) > radius * 0.5 || !soil.loose) continue;
+    const half = 25 * TANK_CLASSES[tank.cls].size;
+    for (let i = Math.max(0, Math.floor((tank.x-half)/WORLD.step));
+         i <= Math.min(soil.cols-1, Math.ceil((tank.x+half)/WORLD.step)); i++) {
+      soil.h[i] = Math.max(soil.h[i], bed);
+    }
+  }
+  refreshGround(state);
+}
+
+function refreshGround(state: GameState): void {
+  const soil = state.terrain;
+  for (const b of state.barrels) if (b.alive) b.y = soil.y(b.x);
+  for (const c of state.crates) if (c.landed) c.y = soil.y(c.x) - 8;
+  if (state.tower) state.tower.y = soil.y(state.tower.x);
   for (const t of state.tanks) {
-    // A moving tank lands against the new terrain in stepFall, even across turns.
-    if (t.alive && t.fallVy !== null) continue;
-    const ny = state.terrain.y(t.x);
-    const fall = ny - t.y;
-    t.y = ny;
-    t.tilt = clamp(Math.atan((state.terrain.y(t.x + 20) - state.terrain.y(t.x - 20)) / 40), -0.6, 0.6);
-    if (t.alive && fall > 4) {
-      if (fall > 140) {
-        emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
-        applyDamage(state, t, 999, ownerId, x, y, true);
-      } else if (fall > 50) {
-        applyDamage(state, t, Math.round((fall - 50) * 0.55), ownerId, x, y);
-      }
+    if (t.fallVy !== null) continue;
+    const ground = support(t, soil);
+    if (t.alive && ground > t.y + 20) {
+      t.fallVy = 0;
+      t.fallFrom = t.y;
+    } else {
+      if (t.alive && ground > t.y + 4) emit(state, { type:'fall', tankId:t.id, x:t.x, y:ground });
+      t.y = ground;
     }
   }
 }
@@ -995,17 +1031,30 @@ export function checkVictory(state: GameState): boolean {
 /** True only on the fixed step where a living tank lands. */
 function stepFall(state: GameState, t: Tank, h: number): boolean {
   if (!t.alive || t.fallVy === null) return false;
+  // Once the centre of mass passes a ledge, slide clear before dropping.
+  if (t.slideTo !== undefined) {
+    const dx = clamp(t.slideTo - t.x, -145*h, 145*h);
+    t.x += dx;
+    const bed = support(t, state.terrain);
+    t.y = Math.min(t.y, bed);
+    if (Math.abs(t.slideTo - t.x) > 0.001 && bed < state.terrain.y(t.x) - 20) {
+      t.fallVy += WORLD.gravity * h;
+      t.y = Math.min(bed, t.y + t.fallVy * h);
+      return false;
+    }
+    t.slideTo = undefined;
+  }
   t.fallVy += WORLD.gravity * h;
   t.y += t.fallVy * h;
-  const ground = state.terrain.y(t.x);
+  const ground = support(t, state.terrain);
   if (t.y < ground) return false;
 
   const fall = ground - t.fallFrom;
   t.y = ground;
   t.fallVy = null;
   t.driveVel = 0;
+  if (fall > 4) emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
   if (fall > 50) {
-    emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
     const lethal = fall > 140;
     applyDamage(state, t, lethal ? 999 : Math.round((fall - 50) * 0.55), -1, t.x, t.y, lethal);
   }
@@ -1039,16 +1088,19 @@ function stepDrive(state: GameState, t: Tank, h: number): void {
     const nx = clamp(t.x + t.driveVel * h, 16, WORLD.w - 16);
     const moved = Math.abs(nx - t.x);
     t.fuel = Math.max(0, t.fuel - moved * 0.3);
-    const ny = state.terrain.y(nx);
-    const drop = ny - t.y;
     t.x = nx;
-    if (drop > 26) {
+    const ny = support(t, state.terrain);
+    const drop = state.terrain.y(nx) - t.y;
+    if (drop > 26 && downhill > 0 && t.tilt * dir > 0) {
+      // Commit to one direction and at most one tread length. Re-evaluating
+      // the downhill side mid-fall can oscillate forever in a narrow ravine.
+      if (ny < state.terrain.y(nx) - 20) t.slideTo = clamp(nx + Math.sign(t.driveVel) * 32, 16, WORLD.w - 16);
       t.fallVy = 0;
       t.fallFrom = t.y;
     } else {
       t.y = ny;
     }
-    t.tilt = clamp(Math.atan(state.terrain.slope(nx)), -0.6, 0.6);
+
     if (t.aiDrive) {
       t.aiDrive.left -= moved;
       // Give up if blocked by a wall so the turn never hangs.
@@ -1062,7 +1114,7 @@ function stepDrive(state: GameState, t: Tank, h: number): void {
     }
     if (t.fallVy === null) checkDriveContacts(state, t);
   } else {
-    t.tilt = clamp(Math.atan((state.terrain.y(t.x + 20) - state.terrain.y(t.x - 20)) / 40), -0.6, 0.6);
+    t.y = support(t, state.terrain);
     if (t.aiDrive) {
       t.aiDrive.stuck = (t.aiDrive.stuck ?? 0) + h;
       if (t.aiDrive.stuck > 0.25) t.aiDrive = null;
@@ -1162,6 +1214,8 @@ export function update(state: GameState, dtRaw: number): void {
 
 function stepSim(state: GameState, h: number): void {
   stepCrates(state, h);
+  // Finish a salvo against the same cut faces used by the shot predictor.
+  if (state.phase !== 'flying' && state.terrain.settle()) refreshGround(state);
 
   // Gravity runs once per fixed step, independent of whose turn it is.
   const t = currentTank(state);
@@ -1294,7 +1348,7 @@ export interface SavedBattle {
   goal: Goal;
   turnLimit: number | null;
   tower: Tower | null;
-  terrain: { cols: number; h: number[]; bridges: Bridge[]; lava: LavaPool[] };
+  terrain: { loose?: number; scorch?: number[]; cols: number; h: number[]; bridges: Bridge[]; lava: LavaPool[] };
   tanks: Tank[];
   order: number[];
   turnIndex: number;
@@ -1326,6 +1380,8 @@ export function serializeBattle(state: GameState): SavedBattle | null {
     tower: state.tower,
     terrain: {
       cols: state.terrain.cols,
+      loose: state.terrain.loose,
+      scorch: Array.from(state.terrain.scorch),
       h: Array.from(state.terrain.h),
       bridges: state.terrain.bridges,
       lava: state.terrain.lava,
@@ -1367,6 +1423,9 @@ export function deserializeBattle(data: SavedBattle): GameState {
     return { ...t, driveDir: 0 as const, ammo: { ...t.ammo, baby: Infinity } };
   });
   const terrain = Terrain.fromData(data.terrain.cols, data.terrain.h, data.arena, data.terrain.bridges, data.terrain.lava);
+  terrain.loose = Number.isInteger(data.terrain.loose) ? clamp(data.terrain.loose!, 0, 54) : 54;
+  if (data.terrain.scorch?.length === terrain.cols) terrain.scorch.set(data.terrain.scorch);
+  for (const t of tanks) if (t.fallVy === null) t.prevY = t.y = support(t, terrain);
   return {
     mode: data.mode,
     difficulty: data.difficulty,

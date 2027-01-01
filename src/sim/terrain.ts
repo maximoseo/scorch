@@ -57,10 +57,13 @@ export class Terrain {
   readonly h: Float32Array;
   readonly arena: ArenaId;
   bridges: Bridge[] = [];
+  loose = 0;
+  readonly scorch: Float32Array;
   lava: LavaPool[] = [];
 
   private constructor(cols: number, h: Float32Array, arena: ArenaId) {
     this.cols = cols;
+    this.scorch = new Float32Array(cols);
     this.h = h;
     this.arena = arena;
   }
@@ -168,7 +171,11 @@ export class Terrain {
       const depth = cy + Math.sqrt(d2);
       const lim = WORLD.h - 6;
       const target = Math.min(lim, depth);
-      if (target > this.h[i]!) this.h[i] = target;
+      if (target > this.h[i]!) {
+        this.h[i] = target;
+        this.scorch[i] = 1;
+        this.loose = 54;
+      }
     }
     const broken: Bridge[] = [];
     for (const b of this.bridges) {
@@ -192,8 +199,40 @@ export class Terrain {
       if (d2 <= 0) continue;
       const top = cy - Math.sqrt(d2);
       const target = Math.max(110, top);
-      if (target < this.h[i]!) this.h[i] = target;
+      if (target < this.h[i]!) {
+        this.h[i] = target;
+        this.scorch[i] = 0;
+        this.loose = 54;
+      }
     }
+  }
+
+  // Move half the excess to the lower neighbour in alternating directions.
+  // Keep the rock faces below canyon bridges intact. Round any float32
+  // surplus toward erosion, then shed residual unstable lips on the last tick.
+  settle(): boolean {
+    if (!this.loose) return false;
+    this.loose--;
+    const h = this.h, limit = WORLD.step * 0.75;
+    for (let pass = 0; pass < 4; pass++) {
+      const dir = pass % 2 ? -1 : 1;
+      for (let i = dir > 0 ? 0 : this.cols - 1; i + dir >= 0 && i + dir < this.cols; i += dir) {
+        const j = i + dir;
+        const delta = h[i] - h[j];
+        if (Math.abs(delta) <= limit) continue;
+        if (this.bridges.length && this.bridges.some(b =>
+          i * WORLD.step > b.x0 + 12 && i * WORLD.step < b.x1 - 12)) continue;
+        if (!this.loose) {
+          if (delta > limit) h[j] = h[i] - limit;
+          continue;
+        }
+        const sum = h[i] + h[j];
+        h[i] = (sum + Math.sign(delta) * limit) / 2;
+        h[j] = sum - h[i];
+        if (h[i] + h[j] < sum) h[j] += 0.000062;
+      }
+    }
+    return true;
   }
 
   /** Approximate slope (dy/dx) at world x on the effective surface. */

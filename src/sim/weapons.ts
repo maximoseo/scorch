@@ -54,6 +54,8 @@ export interface WeaponDef {
   accent: string;
 }
 
+const missilePayload = { radius: 46, damage: 42 };
+
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
   baby: {
     id: 'baby',
@@ -78,8 +80,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     descHe: 'פיצוץ גדול יותר ופגיעה חזקה.',
     descEn: 'Bigger blast, a proper chunk of damage.',
     kind: 'shell',
-    radius: 46,
-    damage: 42,
+    ...missilePayload,
     ammo: 4,
     unlock: 0,
     cost: 120,
@@ -286,8 +287,7 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     descHe: 'מטוס חולף מעל נקודת הפגיעה ומטיל ארבע פצצות.',
     descEn: 'A plane sweeps over the impact point and drops four bombs.',
     kind: 'airstrike',
-    radius: 40,
-    damage: 34,
+    ...missilePayload,
     ammo: 1,
     unlock: 4,
     cost: 520,

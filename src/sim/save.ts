@@ -63,7 +63,7 @@ export function migrateCampaignSave(raw: unknown): CampaignSave {
   return {
     v: 2, stage, scrap: number(read('scrap')), ammo, stars, wins,
     battles: legacy ? wins : Math.max(wins, number(read('battles'))),
-    done: !legacy && (finished || stage === 13),
+    done: stage === 13 || (stage === 12 && finished),
     tankClass: typeof cls === 'string' && Object.hasOwn(TANK_CLASSES, cls) ? cls as TankClassId : 'standard',
     paint: PAINTS.find(p => p.hex === read('paint'))?.hex ?? DEFAULT_CAMPAIGN.paint,
   };

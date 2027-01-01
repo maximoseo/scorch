@@ -1,6 +1,6 @@
 import { chooseAiShot, planAiDrive, type AiTank, type AiWorld } from './ai';
 import { ARENAS, type ArenaId } from './arenas';
-import { airstrikeBombs, predictImpactX, rebound, barrelTip, clamp, launchSpeed, DEG } from './ballistics';
+import { airstrikeBombs, predictImpactX, rebound, splitMirv, steerHoming, stepRoller, barrelTip, clamp, launchSpeed, DEG } from './ballistics';
 import { gauss, hashSeed, makeRng, rngFromState, randRange, type StatefulRng } from './rng';
 import { CALLSIGNS_EN, TANK_CLASSES, type TankClassId } from './tanks';
 import { Terrain, WORLD, spawnPositions, type Bridge, type LavaPool } from './terrain';
@@ -46,7 +46,7 @@ export interface Tank {
   fallFrom: number;
   aiDrive: { dir: -1 | 1; left: number; stuck?: number } | null;
   aiDrove: boolean;
-  aiMemory: { dx: number; dy: number } | null;
+  aiMemory: AiTank['aiMemory'];
   weapon: WeaponId;
   ammo: Record<WeaponId, number>;
   shots: number;
@@ -161,6 +161,7 @@ export interface GameState {
   barrels: Barrel[];
   airstrike: { x: number; dir: 1 | -1; t: number } | null;
   shotDamage: number;
+  shotTarget?: { id: number; x: number; y: number };
   lastImpact: { x: number; y: number; owner: number } | null;
   winner: Winner | null;
   winnerTank: number | null;
@@ -254,7 +255,7 @@ function randomWind(rng: () => number, strength: WindStrength, arena: ArenaId): 
   else if (strength === 'storm') mag = 4 + rng() * 8;
   else mag = 0.6 + rng() * 9.4;
   const sign = rng() < 0.5 ? -1 : 1;
-  return Math.round(sign * mag * mul * 2) / 2;
+  return clamp(Math.round(sign * mag * mul * 2) / 2, -12, 12);
 }
 
 export function currentTank(state: GameState): Tank {
@@ -605,6 +606,7 @@ export function fireWeapon(
   t.driveVel = 0;
   t.aiDrive = null;
   state.shotDamage = 0;
+  state.shotTarget = undefined;
   state.lastImpact = null; // each shot learns from its own impact only
 
   if (weapon === 'shield') {
@@ -866,64 +868,18 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
   p.age += h;
 
   if (p.rolling) {
-    const nx = p.x + p.rollDir * 230 * h;
-    if (nx < 8 || nx > WORLD.w - 8 || p.age - p.rollStart > 6) {
-      rememberTrail(state, p);
-      explode(state, p.weapon, p.x, p.y, p.owner);
-      return false;
+    const hit = stepRoller(p, p.owner, state.terrain, state.tanks, h);
+    if (hit !== null) {
+      p.trail.push({ x: p.x, y: p.y });
+      if (p.trail.length > 90) p.trail.shift();
     }
-    const ny = state.terrain.y(nx);
-    const rise = p.y - ny;
-    if (rise > 1.6) {
-      rememberTrail(state, p);
-      explode(state, p.weapon, p.x, p.y, p.owner);
-      return false;
-    }
-    if (Math.abs(rise) < 0.35) p.flatTime += h;
-    else p.flatTime = 0;
-    if (p.flatTime > 0.3) {
-      rememberTrail(state, p);
-      explode(state, p.weapon, nx, ny, p.owner);
-      return false;
-    }
-    p.x = nx;
-    p.y = ny;
-    p.vx = p.rollDir * 230;
-    p.vy = 0;
-    p.trail.push({ x: p.x, y: p.y });
-    if (p.trail.length > 90) p.trail.shift();
-    for (const t of state.tanks) {
-      if (!t.alive) continue;
-      if (t.id === p.owner && p.age - p.rollStart < 0.3) continue;
-      if (Math.hypot(t.x - p.x, t.y - 12 - p.y) < 22) {
-        rememberTrail(state, p);
-        explode(state, p.weapon, p.x, p.y, p.owner);
-        return false;
-      }
-    }
-    return true;
+    if (hit === undefined) return true;
+    rememberTrail(state, p);
+    explode(state, p.weapon, p.x, p.y, p.owner);
+    return false;
   }
 
-  // Homing shells steer toward the nearest enemy for their first seconds.
-  if (def.kind === 'homing' && p.age < 4.5) {
-    const owner = state.tanks[p.owner];
-    const foes = state.tanks.filter((t) => t.alive && owner && t.team !== owner.team);
-    foes.sort((a, b) => Math.hypot(a.x - p.x, a.y - p.y) - Math.hypot(b.x - p.x, b.y - p.y));
-    const target = foes[0];
-    if (target) {
-      const speed = Math.hypot(p.vx, p.vy);
-      const cur = Math.atan2(p.vy, p.vx);
-      const want = Math.atan2(target.y - 14 - p.y, target.x - p.x);
-      let diff = want - cur;
-      while (diff > Math.PI) diff -= Math.PI * 2;
-      while (diff < -Math.PI) diff += Math.PI * 2;
-      const turn = clamp(diff, -2.1 * h, 2.1 * h);
-      const na = cur + turn;
-      p.vx = Math.cos(na) * speed;
-      p.vy = Math.sin(na) * speed;
-    }
-  }
-
+  if (def.kind === 'homing') steerHoming(p, state.tanks[p.owner]!, state.tanks, h);
   p.vy += WORLD.gravity * h;
   p.vx += state.wind * WORLD.windAccel * h;
   p.x += p.vx * h;
@@ -939,17 +895,12 @@ function stepProjectile(state: GameState, p: Projectile, h: number): boolean {
   }
 
   // MIRV splits at the top of its arc.
-  if (def.kind === 'mirv' && !p.split && p.vy > 10 && p.age > 0.25) {
-    const n = 5;
-    for (let i = 0; i < n; i++) {
-      const spread = (i - (n - 1) / 2) * 46;
-      state.extra.push(
-        spawnProjectile(state, p.owner, 'mirv', p.x, p.y, p.vx + spread, p.vy * 0.72 - Math.abs(spread) * 0.08, {
-          split: true,
-        }),
-      );
+  const children = def.kind === 'mirv' && !p.split && splitMirv(p);
+  if (children) {
+    for (const child of children) {
+      state.extra.push(spawnProjectile(state, p.owner, 'mirv', p.x, p.y, child.vx, child.vy, { split: true }));
     }
-    emit(state, { type: 'split', x: p.x, y: p.y, count: n });
+    emit(state, { type: 'split', x: p.x, y: p.y, count: children.length });
     rememberTrail(state, p);
     return false;
   }
@@ -1185,7 +1136,7 @@ function aiTurn(state: GameState): void {
     fireWeapon(state, { weapon: shot.weapon });
     return;
   }
-  fireWeapon(state, { weapon: shot.weapon, angle: shot.angle, power: shot.power });
+  if (fireWeapon(state, shot)) state.shotTarget = shot.target;
 }
 
 /** Advance the simulation by dt seconds using a fixed 120 Hz step. */
@@ -1264,18 +1215,16 @@ function stepSim(state: GameState, h: number): void {
       state.extra = [...alive, ...state.extra];
     }
     if (!state.projectile && state.extra.length === 0 && !state.airstrike) {
-      // Let the AI learn from where its last shot landed.
-      if (state.lastImpact) {
-        const shooter = state.tanks[state.lastImpact.owner];
+      // Keep the original aim point even if the victim died or the nearest foe changed.
+      const impact = state.lastImpact;
+      const target = state.shotTarget;
+      if (impact && target) {
+        const shooter = state.tanks[impact.owner];
         if (shooter && !shooter.human) {
-          const foes = state.tanks.filter((o) => o.alive && o.team !== shooter.team);
-          foes.sort((a, b) => Math.abs(a.x - shooter.x) - Math.abs(b.x - shooter.x));
-          const target = foes[0];
-          if (target) {
-            shooter.aiMemory = { dx: state.lastImpact.x - target.x, dy: state.lastImpact.y - target.y };
-          }
+          shooter.aiMemory = { targetId: target.id, dx: impact.x - target.x, dy: impact.y - target.y };
         }
       }
+      state.shotTarget = undefined;
       if (!checkVictory(state)) {
         state.phase = 'between';
         state.betweenLeft = 0.75;
@@ -1387,7 +1336,7 @@ export function deserializeBattle(data: SavedBattle): GameState {
       new Set(data.order).size !== data.tanks.length || !Number.isInteger(data.turnIndex) ||
       !data.tanks[data.order[data.turnIndex]!] ||
       !Array.isArray(data.terrain.h) || data.terrain.h.length !== data.terrain.cols ||
-      !data.terrain.h.every(Number.isFinite) || !Number.isFinite(data.betweenLeft)) {
+      !data.terrain.h.every(Number.isFinite) || !Number.isFinite(data.wind) || !Number.isFinite(data.betweenLeft)) {
     throw new Error('Invalid battle save');
   }
   const tanks = data.tanks.map((t, i) => {
@@ -1417,7 +1366,7 @@ export function deserializeBattle(data: SavedBattle): GameState {
     turnIndex: data.turnIndex,
     turn: data.turn,
     playerTurns: data.playerTurns ?? 0,
-    wind: data.wind,
+    wind: clamp(data.wind, -12, 12),
     phase: data.phase,
     betweenLeft: data.betweenLeft,
     aiDelay: 0.8,

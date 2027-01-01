@@ -1,5 +1,5 @@
 import { TANK_CLASSES, type TankClassId } from './tanks';
-import { airstrikeBombs, launchVelocity, predictImpactX, rebound, DEG, barrelTip, clamp, launchSpeed } from './ballistics';
+import { airstrikeBombs, launchVelocity, predictImpactX, rebound, splitMirv, steerHoming, stepRoller, DEG, barrelTip, clamp, launchSpeed } from './ballistics';
 import { WORLD } from './terrain';
 import { isUnlocked, type WeaponId } from './weapons';
 
@@ -20,7 +20,7 @@ export interface AiTank {
   fuel?: number;
   emp?: number;
   cls?: TankClassId;
-  aiMemory?: { dx: number; dy: number } | null;
+  aiMemory?: { targetId: number; dx: number; dy: number } | null;
 }
 
 export interface AiWorld {
@@ -37,6 +37,7 @@ export interface AiWorld {
 }
 
 export interface AiShot {
+  target?: { id: number; x: number; y: number };
   weapon: WeaponId;
   angle: number;
   power: number;
@@ -56,30 +57,61 @@ export function simulateShot(
   weapon: WeaponId,
   target: AiTank,
 ): number {
-  const launches = weapon === 'airstrike'
+  const launches: { x: number; y: number; vx: number; vy: number; split?: boolean }[] = weapon === 'airstrike'
     ? airstrikeBombs(predictImpactX(world, { ...tank, angle, power }), tank.facing)
     : [launchVelocity(tank, angle, power, weapon)];
+  const h = 1 / 240;
   let miss = Infinity;
+  // Appended MIRV children start their own flight clock just like live shells.
   for (const launch of launches) {
-    const p = { ...launch, bounces: 0 };
-    const h = 1 / 240;
-    for (let age = h; age <= 10; age += h) {
+    const p = { x: launch.x, y: launch.y, vx: launch.vx, vy: launch.vy,
+      age: 0, bounces: 0, rollDir: 0, rollStart: 0, flatTime: 0 };
+    while (p.age < 10) {
+      p.age += h;
+      if (p.rollDir) {
+        const hit = stepRoller(p, tank.id, world.terrain, world.tanks, h);
+        if (hit === undefined) continue;
+        if (hit?.id === target.id) return 0;
+        miss = Math.min(miss, Math.hypot(p.x - target.x, p.y - target.y));
+        break;
+      }
+      if (weapon === 'homing') steerHoming(p, tank, world.tanks, h);
       p.vy += WORLD.gravity * h;
       p.vx += world.wind * WORLD.windAccel * h;
       p.x += p.vx * h;
       p.y += p.vy * h;
       if (p.x < -80 || p.x > WORLD.w + 80 || p.y > WORLD.h + 260) break;
-      if (age > 0.22) {
-        const hit = world.tanks.find(t => t.alive && (t.id !== tank.id || age >= 0.4)
-          && Math.hypot(t.x - p.x, t.y - 14 - p.y) < 19 * TANK_CLASSES[t.cls ?? 'standard'].size);
-        if (hit?.id === target.id) return 0;
-        if (hit || world.barrels?.some(b => b.alive && Math.hypot(b.x - p.x, b.y - 8 - p.y) < 16)) {
+      const children = weapon === 'mirv' && !launch.split && splitMirv(p);
+      if (children) {
+        launches.push(...children);
+        break;
+      }
+      if (p.age > 0.22) {
+        let blocked = false;
+        for (const t of world.tanks) {
+          if (!t.alive || (t.id === tank.id && p.age < 0.4)) continue;
+          const radius = 19 * TANK_CLASSES[t.cls ?? 'standard'].size;
+          if ((t.x - p.x) ** 2 + (t.y - 14 - p.y) ** 2 >= radius ** 2) continue;
+          if (t.id === target.id) return 0;
+          blocked = true;
+          break;
+        }
+        for (const b of world.barrels ?? []) {
+          if (b.alive && (b.x - p.x) ** 2 + (b.y - 8 - p.y) ** 2 < 16 ** 2) blocked = true;
+        }
+        if (blocked) {
           miss = Math.min(miss, Math.hypot(p.x - target.x, p.y - target.y + 14));
           break;
         }
       }
       const ground = world.terrain.y(p.x);
       if (p.y < ground - 2) continue;
+      if (weapon === 'roller') {
+        p.rollDir = p.vx >= 0 ? 1 : -1;
+        p.rollStart = p.age;
+        p.y = ground;
+        continue;
+      }
       if (weapon === 'bouncer' && rebound(p, ground)) continue;
       miss = Math.min(miss, Math.hypot(p.x - target.x, ground - target.y));
       break;
@@ -202,12 +234,13 @@ function searchBest(
   weapon: WeaponId,
 ): { angle: number; power: number; dist: number } {
   // Correct toward the previous miss so the AI walks its shots onto you.
-  const mem = tank.aiMemory;
+  const mem = tank.aiMemory?.targetId === target.id ? tank.aiMemory : null;
+  const simple = !['bouncer', 'airstrike', 'mirv', 'roller', 'homing'].includes(weapon);
   const aimX = target.x - (mem ? clamp(mem.dx, -120, 120) * 0.55 : 0);
   const aimY = target.y - (mem ? clamp(mem.dy, -80, 80) * 0.35 : 0);
   const virtual: AiTank = { ...target, x: aimX, y: aimY };
   const score = (angle: number, power: number): number => {
-    if (mem && weapon !== 'bouncer' && weapon !== 'airstrike') {
+    if (mem && simple) {
       const g = simulateGround(world, tank, angle, power, weapon);
       if (!g) return 2000;
       return Math.hypot(g.x - aimX, (g.y - aimY) * 0.4);
@@ -278,12 +311,17 @@ export function planAiDrive(world: AiWorld, tank: AiTank): AiDrive | null {
     for (const dist of [45, 85, 125]) {
       if (dist > maxDist) continue;
       const x = clamp(tank.x + dir * dist, 20, WORLD.w - 20);
+      // Include the entire swept hull and a small allowance for the last drive step.
+      const lo = Math.min(tank.x, x) - 22;
+      const hi = Math.max(tank.x, x) + 22;
+      if (world.barrels?.some(b => b.alive && b.x >= lo && b.x <= hi)) continue;
       const slope = world.terrain.slope ? world.terrain.slope(x) : 0;
       if (Math.abs(slope) > 1.0) continue;
-      const s = score(x) - dist * 0.004;
+      const travel = Math.abs(x - tank.x);
+      const s = score(x) - travel * 0.004;
       if (s > bestScore) {
         bestScore = s;
-        best = { dir, dist };
+        best = { dir, dist: travel };
       }
     }
   }
@@ -307,12 +345,12 @@ export function chooseAiShot(world: AiWorld, tank: AiTank): AiShot | null {
   const best = searchBest(world, tank, target, weapon);
   const noise = () => world.rng() + world.rng() + world.rng() - 1.5;
   // First shot at a target is deliberately rougher; later shots correct.
-  const errMul = tank.aiMemory ? 1 : (tank.ai.firstShot ?? 1);
+  const errMul = tank.aiMemory?.targetId === target.id ? 1 : (tank.ai.firstShot ?? 1);
   const angle = clamp(Math.round(best.angle + noise() * 2 * tank.ai.aimErr * errMul), 4, 88);
   const power = clamp(
     Math.round(best.power * (1 + noise() * 2 * (tank.ai.powerErr / 100) * errMul)),
     12,
     100,
   );
-  return { weapon, angle, power };
+  return { weapon, angle, power, target: { id: target.id, x: target.x, y: target.y } };
 }

@@ -147,7 +147,24 @@ describe('shot planning and resolution', () => {
     expect(t.aiMemory).toBeNull();
   });
 
-  for (const weapon of ['bouncer', 'airstrike'] as const) {
+  it('predicts the homing turn into a target below the normal arc', () => {
+    const s = createBattle({ mode: 'duel', seed: 4 });
+    s.terrain.h.fill(420);
+    s.wind = 0;
+    s.barrels = [];
+    const shooter = currentTank(s);
+    Object.assign(shooter, { x: 100, y: 420, facing: 1 });
+    const target = s.tanks[1]!;
+    Object.assign(target, { x: 450, y: 420 });
+    shooter.ammo.homing = 1;
+    const miss = simulateShot(s, shooter, 25, 80, 'homing', target);
+    expect(fireWeapon(s, { angle: 25, power: 80, weapon: 'homing' })).toBe(true);
+    run(s, 2);
+    expect(target.hp).toBeLessThan(target.maxHp);
+    expect(miss).toBe(0);
+  });
+
+  for (const weapon of ['bouncer', 'airstrike', 'roller', 'mirv'] as const) {
     it(`scores ${weapon} at the live detonation rather than the first shell contact`, () => {
       const s = createBattle({ mode: 'duel', seed: 4 });
       s.terrain.h.fill(420);
@@ -160,9 +177,9 @@ describe('shot planning and resolution', () => {
       shooter.ammo[weapon] = 1;
       const miss = simulateShot(s, shooter, 45, 32, weapon, target);
       expect(fireWeapon(s, { angle: 45, power: 32, weapon })).toBe(true);
-      run(s, 5);
+      for (let n = 0; n < 1200 && s.phase === 'flying'; n++) update(s, 1 / 120);
       const impacts = s.events.flatMap(e => e.type === 'explode' ? [e.x] : []);
-      expect(impacts).toHaveLength(weapon === 'airstrike' ? 4 : 1);
+      expect(impacts).toHaveLength(weapon === 'airstrike' ? 4 : weapon === 'mirv' ? 5 : 1);
       if (weapon === 'bouncer') expect(s.events.filter(e => e.type === 'bounce')).toHaveLength(3);
       expect(miss).toBeCloseTo(Math.min(...impacts.map(x => Math.abs(x - target.x))), 3);
     });

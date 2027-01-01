@@ -25,7 +25,7 @@ export const STRINGS: Dict = {
 
   'mode.title': { he: 'בחרו קרב', en: 'Pick a battle' },
   'mode.duel': { he: 'דו־קרב', en: 'Duel' },
-  'mode.duel.desc': { he: 'אתה מול טנק אויב אחד.', en: 'You against one enemy tank.' },
+  'mode.duel.desc': { he: 'קרב מול טנק אויב אחד.', en: 'You against one enemy tank.' },
   'mode.rumble': { he: 'כאוס', en: 'Rumble' },
   'mode.rumble.desc': { he: '2–4 טנקים, בקבוצות או כולם נגד כולם.', en: '2–4 tanks, in teams or free for all.' },
   'mode.difficulty': { he: 'רמת אויב', en: 'Enemy difficulty' },

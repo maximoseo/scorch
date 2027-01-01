@@ -280,7 +280,7 @@ function menuHTML(): string {
       <div class="title-he">${titleSub}</div>
       <p class="tagline">${t('app.tagline')}</p>
       ${menuPanel === 'quick' ? quickPanel : mainPanel}
-      <div class="menu-foot">${t('menu.foot', { v: APP_VERSION })} · ${t('menu.wins', { n: campaign.wins })}</div>
+      <div class="menu-foot"><bdi>${t('menu.foot', { v: APP_VERSION })}</bdi> · <bdi>${t('menu.wins', { n: campaign.wins })}</bdi></div>
     </div>
   </div>`;
 }

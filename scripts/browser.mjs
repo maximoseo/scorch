@@ -3,8 +3,9 @@ import { mkdirSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_PATH || 'playwright');
-export const base = process.argv[2] || 'http://127.0.0.1:5178/';
-export const AFTER = resolve(process.argv[3] || '.cache/scorch-proof');
+const [baseUrl, output] = process.argv.slice(2).filter(arg => !arg.startsWith('--'));
+export const base = baseUrl || 'http://127.0.0.1:5178/';
+export const AFTER = resolve(output || '.cache/scorch-proof');
 export const TMP = join(AFTER, 'work');
 mkdirSync(TMP, { recursive: true });
 export const launch = () => chromium.launch({

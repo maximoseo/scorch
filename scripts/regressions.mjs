@@ -174,7 +174,26 @@ for (const dir of ['rtl', 'ltr']) {
     await resume(page, battle());
     await click('toggle-sliders');
     await aim(page, { angle: 45, power: 55 });
-    await page.screenshot({ path: AFTER + '/sliders-' + dir + '.png' });
+    const png = await page.screenshot({ path: AFTER + '/sliders-' + dir + '.png' });
+    // Sample both sides of each thumb so a missing gradient also fails the test.
+    const pixels = await page.evaluate(async data => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + data;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(image, 0, 0);
+      return [...document.querySelectorAll('.sliders input')].map(el => {
+        const box = el.getBoundingClientRect();
+        return [.2, .8].map(ratio => {
+          const [r, g, b] = ctx.getImageData(box.left + box.width * ratio, box.top + box.height / 2, 1, 1).data;
+          return r > 220 && g > 130 && b < 120;
+        });
+      });
+    }, png.toString('base64'));
+    for (const samples of pixels) assert.deepEqual(samples, [dir === 'ltr', dir === 'rtl']);
     const fills = () => page.locator('.sliders input').evaluateAll(inputs =>
       inputs.map(el => [getComputedStyle(el).direction, parseFloat(getComputedStyle(el).getPropertyValue('--fill'))]));
     assert.deepEqual(await fills(), [[dir, 50], [dir, 50]]);

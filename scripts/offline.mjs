@@ -5,7 +5,8 @@ import { extname, resolve, sep } from 'node:path';
 import assert from 'node:assert/strict';
 import { launch, AFTER, base } from './browser.mjs';
 const url = new URL(base);
-const port = Number(url.port) + 1;
+// A normal HTTPS URL has no explicit port. Keep the fixture on local loopback.
+const port = Number(url.port || process.env.AGENT_PORT_BASE || 5178) + 1;
 const mime = {'.js':'text/javascript','.css':'text/css','.woff2':'font/woff2','.glb':'model/gltf-binary',
   '.html':'text/html','.json':'application/json','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
 let generation = 'first';

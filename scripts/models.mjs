@@ -1,5 +1,6 @@
 // Compare all five shipped models in real battles with identical framing.
 import { launch, base, AFTER } from './browser.mjs';
+import { battle, resume } from './scenarios.mjs';
 import assert from 'node:assert/strict';
 const browser = await launch();
 const errors = [];
@@ -8,13 +9,10 @@ try {
   page.on('pageerror', e=>errors.push(e.message));
   page.on('console', m=>{if(m.type()==='error')errors.push(m.text());});
   await page.goto(base);
-  for (const cls of ['standard','scout','heavy','artillery','engineer']) {
-    await page.evaluate(cls => localStorage.setItem('scorch.campaign', JSON.stringify({
-      v:2,stage:1,wins:10,battles:10,tankClass:cls,
-    })), cls);
-    await page.reload();
-    await page.click('[data-action="open-quick"]');
-    await page.click('[data-action="start-quick"]');
+  // Barrel lengths in the normalized 50-unit track frame from the model generator.
+  const barrels = { standard: 30, scout: 28.57, heavy: 27.12, artillery: 48.08, engineer: 21.15 };
+  for (const [cls, expected] of Object.entries(barrels)) {
+    await resume(page, battle({mode:'duel', seed:26, playerClass:cls}));
     await page.waitForFunction(cls => {
       const view = window.__scorchRenderer?.tankViews.get(0);
       return view?.tank.cls === cls && view.rig.getObjectByName('Muzzle');
@@ -34,9 +32,12 @@ try {
         const track = v.rig.getObjectByName('Track_L');
         track.geometry.computeBoundingBox();
         const b = track.geometry.boundingBox;
-        return {width:(b.max.x-b.min.x)*v.group.scale.x, pivot:v.barrel.position.x};
+        v.barrel.geometry.computeBoundingBox();
+        const gun = v.barrel.geometry.boundingBox;
+        return {length:(b.max.x-b.min.x)*v.group.scale.x, pivot:v.barrel.position.x, barrel:gun.max.x-gun.min.x};
       });
-      assert.ok(dims.width>42 && dims.width<60 && dims.pivot>3);
+      assert.ok(dims.length>42 && dims.length<60 && dims.pivot>3);
+      assert.ok(Math.abs(dims.barrel-expected)<0.05, cls+' unexpected barrel length '+dims.barrel);
       await page.screenshot({path:`${AFTER}/tank-${cls}-${angle}.png`});
       if (angle === 90) console.log(cls,dims);
     }

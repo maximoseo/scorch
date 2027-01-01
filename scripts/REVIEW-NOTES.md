@@ -96,7 +96,7 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
 
 - The cutaway keeps its original soil strata under the new surface. This prevents a
   rounded plug under the tracks. Damage labels use the victim's plate as the reference.
-- Blender exports all five models at a common track width. Only the battle renderer
+- Blender exports all five models at a common track length. Only the battle renderer
   applies the class scale. The barrel turns around the breech.
 - A resumed drive starts with the button released. Stage and ammunition data are
   copied from known own keys. The build caches the complete set of offline assets.
@@ -114,4 +114,4 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
 - Desert ridges are deliberately cool/low-contrast against a warm dusk sky, so they
   read softer than the tanks; snow/canyon ridges separate more clearly.
 - With class armour and the Engineer's spare shield, 220 fixed-seed battles
-  averaged 13.4 turns. The longest took 27 turns. Every weapon was used.
+  averaged 12.9 turns after review 15. The longest took 28 turns. Every weapon was used.

@@ -147,14 +147,16 @@ async function play(width, height, lang) {
   } finally {await page.context().close();}
 }
 
+const size = process.argv.find(s=>s.startsWith('--size='))?.slice(7);
 try {
+  if (size) assert.ok(sizes.some(([w,h])=>size===w+'x'+h), 'Unknown viewport '+size);
   for (const [width,height] of sizes) for (const lang of ['he','en']) {
-    const size = process.argv.find(s=>s.startsWith('--size='))?.slice(7);
     if (size && size!==width+'x'+height) continue;
     await play(width,height,lang);
   }
   const blocked = await browser.newPage();
-  blocked.on('pageerror',e=>errors.push(e.message));
+  blocked.on('pageerror',e=>errors.push('blocked '+e.message));
+  blocked.on('console',m=>{if(m.type()==='error') errors.push('blocked '+m.text());});
   await blocked.addInitScript(()=>Object.defineProperty(window,'localStorage',{get(){throw new Error('blocked');}}));
   await blocked.goto(base);
   await blocked.click('[data-action="open-quick"]');

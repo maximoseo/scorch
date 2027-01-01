@@ -465,8 +465,8 @@ function renderBattle(): void {
       </div>
       <div class="controls">
         <div class="ctl-aim">
-          <div class="aim-group ctl-angle"><span class="lbl">${t('battle.angle')}</span><button class="fine-btn" data-action="angle-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="angle"></b></bdi><button class="fine-btn" data-action="angle-plus" aria-label="+1">+</button></div>
-          <div class="aim-group ctl-power"><span class="lbl">${t('battle.power')}</span><button class="fine-btn" data-action="power-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="power"></b></bdi><button class="fine-btn" data-action="power-plus" aria-label="+1">+</button></div>
+          <div class="aim-group ctl-angle" role="group" aria-label="${t('battle.angle')}"><span class="lbl">${t('battle.angle')}</span><span class="ico" aria-hidden="true">∠</span><button class="fine-btn" data-action="angle-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="angle"></b></bdi><button class="fine-btn" data-action="angle-plus" aria-label="+1">+</button></div>
+          <div class="aim-group ctl-power" role="group" aria-label="${t('battle.power')}"><span class="lbl">${t('battle.power')}</span><span class="ico" aria-hidden="true">⚡</span><button class="fine-btn" data-action="power-minus" aria-label="-1">−</button><bdi dir="ltr"><b data-val="power"></b></bdi><button class="fine-btn" data-action="power-plus" aria-label="+1">+</button></div>
           <button class="fine-btn wide ctl-flip" data-action="facing" aria-label="${t('battle.flip')}">${ICON_FLIP}<span>${t('battle.flip')}</span></button>
           <button class="fine-btn wide ctl-fine" data-action="toggle-sliders" aria-label="${t('battle.fine')}">${ICON_SLIDERS}<span>${t('battle.fine')}</span></button>
         </div>

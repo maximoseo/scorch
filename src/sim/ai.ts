@@ -149,6 +149,11 @@ function pickWeapon(world: AiWorld, tank: AiTank, target: AiTank): WeaponId {
         if (has('mirv')) return 'mirv';
       }
     }
+    // Occasionally experiment with any owned special so the arsenal stays varied.
+    if (world.rng() < 0.07) {
+      const owned = (Object.keys(tank.ammo) as WeaponId[]).filter((w) => w !== 'baby' && has(w));
+      if (owned.length > 0) return owned[Math.floor(world.rng() * owned.length)]!;
+    }
     const roll = world.rng();
     if (roll < 0.1 && has('mirv')) return 'mirv';
     if (roll < 0.2 && has('funky')) return 'funky';

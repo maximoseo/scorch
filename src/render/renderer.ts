@@ -1639,7 +1639,8 @@ export class Renderer {
     const minScale = Math.max(this.cssW / 920, this.cssH / 500, 96 / (52 * size));
     // free vertical area between the real top bar and bottom controls
     const freeH = Math.max(140, this.cssH - this.hudTop - this.hudBottom);
-    const freeMidF = (this.hudTop + freeH * 0.58) / this.cssH;
+    // tank ground sits low in the free area so its name plate clears the top bar
+    const freeMidF = (this.hudTop + freeH * 0.72) / this.cssH;
     const placeY = (wy: number, sc: number, f: number) => wy - (f - 0.5) * (this.cssH / sc);
     let targetScale = minScale;
     let tx = cur.x;
@@ -1661,7 +1662,7 @@ export class Renderer {
       targetScale = Math.max(minScale * 0.72, Math.min(this.cssW / span, minScale * 1.4));
       tx = (cur.x + foe.x) / 2;
       focusY = (cur.y + foe.y) / 2;
-      ty = placeY(focusY, targetScale, (this.hudTop + freeH * 0.55) / this.cssH);
+      ty = placeY(focusY, targetScale, (this.hudTop + freeH * 0.68) / this.cssH);
     } else if (state.phase === 'aim') {
       // zoom so the whole tank + plate + first aim dots fit the free area
       targetScale = Math.max(minScale * 0.85, Math.min(minScale * 1.15, (freeH * 0.62) / 95));

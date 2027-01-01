@@ -546,6 +546,9 @@ bdi {
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
+.aim-group .ico {
+  display: none;
+}
 .fine-btn {
   min-width: 44px;
   min-height: 44px;
@@ -768,28 +771,40 @@ bdi {
 /* short screens (phone landscape): one bottom control row, one top bar line */
 @media (max-height: 500px) {
   .controls {
-    grid-template-columns: 46px 46px 170px auto auto 46px 40px 76px;
+    grid-template-columns: 44px 44px minmax(110px, 150px) minmax(0, auto) minmax(0, auto) 44px 40px 70px;
     grid-template-areas: 'dl dr weapon angle power flip fine fire';
-    gap: 5px;
+    gap: 4px;
     max-width: none;
+    min-width: 0;
     bottom: calc(6px + var(--safe-bottom));
+    left: calc(12px + var(--safe-left));
+    right: calc(12px + var(--safe-right));
   }
   .ctl-aim {
     display: contents;
   }
+  .ctl-weapon {
+    min-width: 0;
+  }
   .aim-group {
-    padding: 4px 6px;
-    gap: 3px;
+    padding: 4px 5px;
+    gap: 2px;
+    min-width: 0;
   }
   .aim-group .lbl {
     display: none;
   }
+  .aim-group .ico {
+    display: inline;
+    font-size: 12px;
+    color: var(--amber-2);
+  }
   .aim-group b {
     font-size: 14px;
-    min-width: 30px;
+    min-width: 24px;
   }
   .fine-btn {
-    min-width: 44px;
+    min-width: 40px;
     min-height: 44px;
   }
   .ctl-flip span,
@@ -811,7 +826,7 @@ bdi {
     padding: 4px 8px;
   }
   .fire-btn {
-    width: 76px;
+    width: 100%;
     min-height: 44px;
     font-size: 16px;
   }
@@ -839,8 +854,9 @@ bdi {
   }
 }
 
-/* tablet and up: scale the HUD so it is not phone-tiny */
-@media (min-width: 700px) {
+/* tablet and up (tall screens only): scale the HUD so it is not phone-tiny.
+   Excludes short landscape phones, which use the compact one-row bar above. */
+@media (min-width: 700px) and (min-height: 501px) {
   .hud .icon-btn {
     width: 56px;
     height: 56px;

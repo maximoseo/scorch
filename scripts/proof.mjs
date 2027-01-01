@@ -248,14 +248,18 @@ let videoPath = null;
   let shot = 0;
   const weapons = ['missile', 'heavy', 'napalm', 'funky', 'nuke', 'mirv'];
   const dragAim = async () => {
-    const box = await page.locator('#battle-canvas').boundingBox();
-    if (!box) return;
-    const cx = box.x + box.width * 0.3, cy = box.y + box.height * 0.6;
-    await page.mouse.move(cx, cy);
-    await page.mouse.down();
-    await page.mouse.move(cx + 90, cy - 70, { steps: 8 });
-    await page.waitForTimeout(200);
-    await page.mouse.up();
+    // dispatch pointer events straight on the canvas (avoids mouse-capture hangs)
+    await page.evaluate(() => {
+      const c = document.getElementById('battle-canvas');
+      if (!c) return;
+      const r = c.getBoundingClientRect();
+      const x = r.left + r.width * 0.3, y = r.top + r.height * 0.6;
+      const opt = (cx, cy) => ({ bubbles: true, clientX: cx, clientY: cy, pointerId: 1, pointerType: 'touch' });
+      c.dispatchEvent(new PointerEvent('pointerdown', opt(x, y)));
+      c.dispatchEvent(new PointerEvent('pointermove', opt(x + 90, y - 70)));
+      c.dispatchEvent(new PointerEvent('pointerup', opt(x + 90, y - 70)));
+    }).catch(() => {});
+    await page.waitForTimeout(250);
   };
   // run a full 30 s: drive on a slope, drag-aim, fire, impact, enemy turn; restart on result
   while (Date.now() - start < 30000) {

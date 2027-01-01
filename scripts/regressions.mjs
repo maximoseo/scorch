@@ -29,6 +29,25 @@ const frames = (page, n) => page.evaluate(n => new Promise(resolve => {
   requestAnimationFrame(tick);
 }), n);
 
+await check('fall', async page => {
+  await resume(page, battle());
+  await page.evaluate(() => {
+    const tank = window.__scorchRenderer.tankViews.get(0).tank;
+    tank.fallFrom = tank.y -= 100;
+    tank.fallVy = 0;
+  });
+  await frames(page, 2);
+  const fire = page.locator('[data-action="fire"]');
+  const weapons = page.locator('[data-action="weapon-open"]');
+  assert.ok(await fire.isDisabled() && await weapons.isDisabled());
+  await page.keyboard.press('Space');
+  await page.screenshot({ path: AFTER + '/falling.png' });
+  await page.waitForFunction(() => window.__scorchRenderer.tankViews.get(0).tank.fallVy === null);
+  assert.ok(await fire.isEnabled() && await weapons.isEnabled());
+  await page.screenshot({ path: AFTER + '/landed.png' });
+  assert.equal(await page.evaluate(() => window.__scorchRenderer.tankViews.get(0).tank.shots), 0);
+});
+
 for (const win of [true, false]) {
   const name = win ? 'depot-win' : 'depot-loss';
   await check(name, async (page, click) => {

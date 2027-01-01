@@ -123,6 +123,117 @@ describe('driving', () => {
     expect(me.hp).toBeLessThan(me.maxHp - 30);
   });
 
+  for (const weapon of ['baby', 'shield', 'emp', 'airstrike'] as const) {
+    it(`rejects ${weapon} from the first airborne tick without spending a turn or ammo`, () => {
+      const s = flatBattle(45);
+      const tank = currentTank(s);
+      tank.ammo[weapon] = 1;
+      tank.fallFrom = tank.y -= 40;
+      tank.fallVy = 0;
+      const before = structuredClone(tank);
+      expect(fireWeapon(s, { weapon, angle: 22, power: 76 })).toBe(false);
+      expect(tank).toEqual(before);
+      expect(s.phase).toBe('aim');
+      run(s, 0.6);
+      expect(tank.fallVy).toBeNull();
+      expect(fireWeapon(s, { weapon })).toBe(true);
+    });
+  }
+
+  it('collects a repair crate below the rim only after landing', () => {
+    const s = flatBattle(46);
+    const tank = currentTank(s);
+    tank.hp = 50;
+    tank.driveDir = 1;
+    s.terrain.h.fill(540, 151);
+    s.crates.push({ id: 8, kind: 'repair', x: 306, y: 532, vy: 0, landed: true });
+    update(s, 1 / 120);
+    expect(tank.fallVy).toBe(0);
+    expect(tank.hp).toBe(50);
+    expect(s.crates).toHaveLength(1);
+    tank.driveDir = 0;
+    run(s, 1);
+    expect(tank.fallVy).toBeNull();
+    expect(s.events.filter(e => e.type === 'cratePickup')).toHaveLength(1);
+  });
+
+  it('continues a saved fall across a turn change and applies landing damage once', () => {
+    const s = flatBattle(47);
+    const tank = currentTank(s);
+    tank.armor = 0;
+    tank.fallFrom = tank.y -= 100;
+    tank.fallVy = 0;
+    s.phase = 'between';
+    s.betweenLeft = 0.25;
+    run(s, 0.1);
+    expect(tank.y).toBeGreaterThan(tank.fallFrom);
+    const restored = deserializeBattle(JSON.parse(JSON.stringify(serializeBattle(s))));
+    expect(restored.tanks[0]).toMatchObject({ fallFrom: 320, y: tank.y, fallVy: tank.fallVy });
+    for (const game of [s, restored]) {
+      run(game, 0.9);
+      expect(currentTank(game).id).toBe(1);
+      expect(game.tanks[0]).toMatchObject({ y: 420, fallVy: null, hp: 72 });
+      expect(game.events.filter(e => e.type === 'fall')).toHaveLength(1);
+      expect(game.events.filter(e => e.type === 'damage')).toHaveLength(1);
+    }
+  });
+
+  for (const phase of ['flying', 'between'] as const) {
+    it(`checks victory exactly once when a fall is lethal during ${phase}`, () => {
+      const s = flatBattle(48);
+      if (phase === 'flying') {
+        expect(fireWeapon(s, { angle: 80, power: 90 })).toBe(true);
+      } else {
+        s.phase = 'between';
+        s.betweenLeft = 0.5;
+      }
+      const foe = s.tanks[1]!;
+      Object.assign(foe, { y: 419, fallFrom: 260, fallVy: 300 });
+      run(s, 0.1);
+      expect(foe).toMatchObject({ alive: false, y: 420, fallVy: null });
+      expect(s.winner).toBe('player');
+      expect(s.phase).toBe('over');
+      expect(s.events.filter(e => e.type === 'damage' && e.killed)).toHaveLength(1);
+      expect(s.events.filter(e => e.type === 'win')).toHaveLength(1);
+    });
+  }
+
+  it('settles both lethal landings before choosing a winner', () => {
+    const s = flatBattle(48);
+    for (const t of s.tanks) Object.assign(t, { y: 419, fallFrom: 260, fallVy: 300 });
+    update(s, 1 / 120);
+    expect(s.winner).toBe('draw');
+    expect(s.events.filter(e => e.type === 'damage' && e.killed)).toHaveLength(2);
+    expect(s.events.filter(e => e.type === 'win')).toHaveLength(1);
+  });
+
+  it('does not snap an airborne tank to the ground when another shell explodes', () => {
+    const s = flatBattle(49);
+    const foe = s.tanks[1]!;
+    Object.assign(foe, { y: 320, fallFrom: 320, fallVy: 0, armor: 0 });
+    expect(fireWeapon(s, { weapon: 'baby' })).toBe(true);
+    Object.assign(s.projectile!, { x: 80, y: 419, vx: 0, vy: 0 });
+    update(s, 1 / 120);
+    expect(foe.y).toBeCloseTo(320 + WORLD.gravity / 120 ** 2, 6);
+    expect(foe.hp).toBe(foe.maxHp);
+    run(s, 1);
+    expect(foe.hp).toBe(foe.maxHp - 28);
+    expect(s.events.filter(e => e.type === 'damage' && e.tankId === foe.id)).toHaveLength(1);
+  });
+
+  it('waits for the computer to land before planning or firing', () => {
+    const s = flatBattle(50);
+    const tank = currentTank(s);
+    Object.assign(tank, { human: false, aiDrove: true, fallFrom: 340, y: 340, fallVy: 0 });
+    s.aiDelay = 0;
+    run(s, 0.4);
+    expect(tank.y).toBeGreaterThan(340);
+    expect(tank.shots).toBe(0);
+    run(s, 0.6);
+    expect(tank.fallVy).toBeNull();
+    expect(tank.shots).toBe(1);
+  });
+
   it('snow keeps momentum after releasing the drive button', () => {
     const s = flatBattle(46, { mode: 'duel', seed: 46, arena: 'snow' });
     const me = currentTank(s);
@@ -207,10 +318,9 @@ describe('new weapons', () => {
     run(s, 0.8);
     const bombs = [s.projectile!, ...s.extra];
     expect(bombs).toHaveLength(4);
-    for (const p of bombs) {
-      const { radius, damage } = WEAPONS[p.weapon];
-      expect(WEAPONS.airstrike).toMatchObject({ radius, damage });
-    }
+    for (const bomb of bombs) expect(bomb.weapon).toBe('missile');
+    expect(WEAPONS.missile).toMatchObject({ radius: 46, damage: 42 });
+    expect(WEAPONS.airstrike).toMatchObject({ radius: 46, damage: 42 });
   });
 
   it('airstrike drops four bombs around the predicted impact', () => {

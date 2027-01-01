@@ -592,7 +592,7 @@ export function fireWeapon(
 ): boolean {
   if (state.phase !== 'aim') return false;
   const t = currentTank(state);
-  if (!t.alive) return false;
+  if (!t.alive || t.fallVy !== null) return false;
   if (opts.facing) t.facing = opts.facing;
   if (opts.angle !== undefined) t.angle = clamp(Math.round(opts.angle), 0, 90);
   if (opts.power !== undefined) t.power = clamp(Math.round(opts.power), 10, 100);
@@ -841,6 +841,8 @@ function explode(
   if (state.tower) state.tower.y = state.terrain.y(state.tower.x);
   // Wrecks also rest on the reshaped ground, including after later blasts.
   for (const t of state.tanks) {
+    // A moving tank lands against the new terrain in stepFall, even across turns.
+    if (t.alive && t.fallVy !== null) continue;
     const ny = state.terrain.y(t.x);
     const fall = ny - t.y;
     t.y = ny;
@@ -990,31 +992,32 @@ export function checkVictory(state: GameState): boolean {
 
 /* ------------------------------------------------------------------ driving */
 
+/** True only on the fixed step where a living tank lands. */
+function stepFall(state: GameState, t: Tank, h: number): boolean {
+  if (!t.alive || t.fallVy === null) return false;
+  t.fallVy += WORLD.gravity * h;
+  t.y += t.fallVy * h;
+  const ground = state.terrain.y(t.x);
+  if (t.y < ground) return false;
+
+  const fall = ground - t.fallFrom;
+  t.y = ground;
+  t.fallVy = null;
+  t.driveVel = 0;
+  if (fall > 50) {
+    emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
+    const lethal = fall > 140;
+    applyDamage(state, t, lethal ? 999 : Math.round((fall - 50) * 0.55), -1, t.x, t.y, lethal);
+  }
+  if (t.alive) checkDriveContacts(state, t);
+  return true;
+}
+
 function stepDrive(state: GameState, t: Tank, h: number): void {
   const cls = TANK_CLASSES[t.cls];
   const slippery = ARENAS[state.arena].slippery;
   let dir: -1 | 0 | 1 = t.driveDir;
   if (t.aiDrive) dir = t.aiDrive.dir;
-
-  if (t.fallVy !== null) {
-    t.fallVy += WORLD.gravity * h;
-    t.y += t.fallVy * h;
-    const gy = state.terrain.y(t.x);
-    if (t.y >= gy) {
-      const fall = gy - t.fallFrom;
-      t.y = gy;
-      t.fallVy = null;
-      t.driveVel = 0;
-      if (fall > 140) {
-        emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
-        applyDamage(state, t, 999, -1, t.x, t.y, true);
-      } else if (fall > 50) {
-        emit(state, { type: 'fall', tankId: t.id, x: t.x, y: t.y });
-        applyDamage(state, t, Math.round((fall - 50) * 0.55), -1, t.x, t.y);
-      }
-    }
-    return;
-  }
 
   const slope = state.terrain.slope(t.x);
   const uphill = Math.max(0, -slope * dir);
@@ -1057,34 +1060,38 @@ function stepDrive(state: GameState, t: Tank, h: number): void {
       t.driveDir = 0;
       t.aiDrive = null;
     }
-    // Pick up landed crates.
-    for (const c of state.crates) {
-      if (!c.landed || Math.abs(c.x - t.x) > 26) continue;
-      c.landed = false;
-      c.y = -999;
-      if (c.kind === 'repair') {
-        t.hp = Math.min(t.maxHp, t.hp + (t.cls === 'engineer' ? 40 : 28));
-      } else if (c.kind === 'fuel') {
-        t.fuelMax += 10;
-        t.fuel = t.fuelMax;
-      } else {
-        const specials = WEAPON_ORDER.filter((w) => w !== 'baby' && w !== 'shield' && (t.ammo[w] ?? 0) > 0);
-        const pick = specials.length > 0 ? specials[Math.floor(state.rng() * specials.length)]! : 'missile';
-        t.ammo[pick] = (t.ammo[pick] ?? 0) + 2;
-      }
-      emit(state, { type: 'cratePickup', tankId: t.id, kind: c.kind, x: t.x, y: t.y });
-    }
-    state.crates = state.crates.filter((c) => c.y > -900);
-    // Ramming a barrel sets it off.
-    for (const b of state.barrels) {
-      if (b.alive && Math.abs(b.x - t.x) < 20) explodeBarrel(state, b, t.id);
-    }
+    if (t.fallVy === null) checkDriveContacts(state, t);
   } else {
     t.tilt = clamp(Math.atan((state.terrain.y(t.x + 20) - state.terrain.y(t.x - 20)) / 40), -0.6, 0.6);
     if (t.aiDrive) {
       t.aiDrive.stuck = (t.aiDrive.stuck ?? 0) + h;
       if (t.aiDrive.stuck > 0.25) t.aiDrive = null;
     }
+  }
+}
+
+function checkDriveContacts(state: GameState, t: Tank): void {
+  // Pick up landed crates.
+  for (const c of state.crates) {
+    if (!c.landed || Math.abs(c.x - t.x) > 26) continue;
+    c.landed = false;
+    c.y = -999;
+    if (c.kind === 'repair') {
+      t.hp = Math.min(t.maxHp, t.hp + (t.cls === 'engineer' ? 40 : 28));
+    } else if (c.kind === 'fuel') {
+      t.fuelMax += 10;
+      t.fuel = t.fuelMax;
+    } else {
+      const specials = WEAPON_ORDER.filter((w) => w !== 'baby' && w !== 'shield' && (t.ammo[w] ?? 0) > 0);
+      const pick = specials.length > 0 ? specials[Math.floor(state.rng() * specials.length)]! : 'missile';
+      t.ammo[pick] = (t.ammo[pick] ?? 0) + 2;
+    }
+    emit(state, { type: 'cratePickup', tankId: t.id, kind: c.kind, x: t.x, y: t.y });
+  }
+  state.crates = state.crates.filter((c) => c.y > -900);
+  // Ramming a barrel sets it off.
+  for (const b of state.barrels) {
+    if (b.alive && Math.abs(b.x - t.x) < 20) explodeBarrel(state, b, t.id);
   }
 }
 
@@ -1156,6 +1163,18 @@ export function update(state: GameState, dtRaw: number): void {
 function stepSim(state: GameState, h: number): void {
   stepCrates(state, h);
 
+  // Gravity runs once per fixed step, independent of whose turn it is.
+  const t = currentTank(state);
+  const wasFalling = t.fallVy !== null;
+  let landed = false;
+  for (const tank of state.tanks) {
+    tank.prevX = tank.x;
+    tank.prevY = tank.y;
+    if (stepFall(state, tank, h)) landed = true;
+  }
+  // Resolve simultaneous landings together, before advancing a turn or shell.
+  if (landed && checkVictory(state)) return;
+
   if (state.phase === 'between') {
     state.betweenLeft -= h;
     if (state.betweenLeft <= 0) nextTurn(state);
@@ -1163,15 +1182,15 @@ function stepSim(state: GameState, h: number): void {
   }
 
   if (state.phase === 'aim') {
-    const t = currentTank(state);
-    for (const tank of state.tanks) {
-      tank.prevX = tank.x;
-      tank.prevY = tank.y;
+    if (wasFalling) {
+      if (!t.alive) nextTurn(state);
+      else if (!t.human && !t.aiDrive && t.fallVy === null) state.aiDelay = 0.18;
+      return;
     }
     if (t.human) {
-      if (t.driveDir !== 0 || t.driveVel !== 0 || t.fallVy !== null) stepDrive(state, t, h);
+      if (t.driveDir !== 0 || t.driveVel !== 0) stepDrive(state, t, h);
     } else {
-      if (t.aiDrive || t.fallVy !== null) {
+      if (t.aiDrive) {
         stepDrive(state, t, h);
         if (!t.aiDrive && t.fallVy === null) state.aiDelay = 0.18;
       } else {

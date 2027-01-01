@@ -688,8 +688,12 @@ function canControl(): boolean {
   return t.human && t.alive;
 }
 
+function canFire(): boolean {
+  return canControl() && state !== null && currentTank(state).fallVy === null;
+}
+
 function turnKey(st: GameState): string {
-  return `${st.turn}|${st.phase}|${st.order[st.turnIndex]}|${battlePaused() ? 'p' : 'r'}`;
+  return `${st.turn}|${st.phase}|${st.order[st.turnIndex]}|${currentTank(st).fallVy !== null}|${battlePaused() ? 'p' : 'r'}`;
 }
 
 function syncRange(el: HTMLInputElement, value: number): void {
@@ -739,8 +743,7 @@ function syncBattleUi(force = false): void {
   if (soundBtn) soundBtn.innerHTML = settings.sound ? ICON_SOUND_ON : ICON_SOUND_OFF;
 
   const editable = canControl();
-  refs.fire.disabled = !editable;
-  refs.weaponBtn.disabled = !editable;
+  refs.fire.disabled = refs.weaponBtn.disabled = !canFire();
   refs.driveL.disabled = !editable || tank.fuel <= 0;
   refs.driveR.disabled = !editable || tank.fuel <= 0;
   refs.angle.disabled = !editable;
@@ -816,7 +819,7 @@ function showOverlay(kind: Exclude<OverlayKind, 'none'>, html: string, center = 
 }
 
 function showWeapons(): void {
-  if (!state || !canControl()) return;
+  if (!state || !canFire()) return;
   const tank = currentTank(state);
   const cards = WEAPON_ORDER.map((w) => {
     const def = WEAPONS[w];
@@ -1025,7 +1028,7 @@ function finishTutorial(): void {
 /* ------------------------------------------------------------- actions */
 
 function doFire(): void {
-  if (!state || !canControl()) return;
+  if (!state || !canFire()) return;
   synth.unlock();
   const tank = currentTank(state);
   if (tank.weapon !== 'baby' && (tank.ammo[tank.weapon] ?? 0) <= 0) tank.weapon = 'baby';
@@ -1321,7 +1324,7 @@ function handleAction(action: string, el: HTMLElement): void {
       break;
     case 'weapon-pick': {
       const w = el.dataset.weapon as WeaponId;
-      if (!state || !canControl() || !WEAPONS[w]) break;
+      if (!state || !canFire() || !WEAPONS[w]) break;
       synth.click();
       if (w === 'shield' || w === 'emp') {
         if (tutorialStep >= 0) finishTutorial();

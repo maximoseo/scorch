@@ -54,11 +54,32 @@ Worms W.M.D and Hills of Steel (no art/names/code copied):
    Stars). → Layered flash/fireball/shock-ring/debris/smoke/crater-glow, trauma shake,
    impact zoom and brief slow-mo with tap-to-skip, and a turn-start establishing shot.
 
+## Reviews 3–6 (visual polish, each verified by looking at a real screenshot)
+- **R3:** camera-attached sky, contact-only shadow, props clear of spawns, tank
+  contrast + team stripe, thick shrinking aim dots with outline, solid enemy label.
+- **R4:** screen-space sky quad (uv = screen) with aspect-correct sun +
+  `#include <colorspace_fragment>` so the palette is bright and the sun/clouds are
+  always in frame; 3-layer ridge strips; shadow `normalBias` + fitted shadow camera
+  (kills hull acne); fog only on ridges (no flight washout); fixed no-wrap top bar;
+  cut-soil detail (stones/strata, lava cracks, ice lenses, city pipes).
+- **R5:** ridges repositioned per-frame from the camera; saturated sky with tight sun
+  glow; smaller sun + halo placed off the default barrel line; defined thin cloud
+  bands; solid-dark HUD chips + dark tank name plates; ground line ~56%; removed the
+  sand "scratches".
+- **R6:** fixed the ridge **y-sign** (world y is flipped) and **triangle winding**
+  (faces were culled); ridge crests now sit ~15% of screen height above the ground
+  line in BOTH aim and flight, feet always below it, with per-layer parallax; clouds
+  broken into separate long clouds with gaps; name-plate padding; added a regression
+  assertion (`debugRidgeCrests`) checked for all five arenas in portrait + landscape.
+
 ## Still weak / not verified (honest)
 - Frame time was measured under headless **software WebGL (SwiftShader)**, not a real
-  device GPU; 60 fps on a mid-range Android is engineered for (low-poly, one shadow
-  light, capped particles, auto quality tiers) but not proven on hardware here.
+  device GPU; 60 fps on a mid-range Android is engineered for (low-poly ~2k tris/tank,
+  one shadow light, capped particles, auto quality tiers) but not proven on hardware.
 - No emulator on the task's own ports was free, so the debug APK was built and
-  inspected (package/signer/size/assets) but not installed/launched on a device.
-- Sky still occupies a large share of a tall phone screen; mitigated with clouds,
-  sun, birds and a higher horizon, but a portrait phone inherently shows more sky.
+  inspected (package `com.maximoseo.scorch`, versionCode 1, ~4.6 MB, web assets +
+  GLBs bundled) but not installed/launched on a device.
+- Desert ridges are deliberately cool/low-contrast against a warm dusk sky, so they
+  read softer than the tanks; snow/canyon ridges separate more clearly.
+- Balance tournament avg match is short (~6 turns) because nukes/barrels are
+  decisive; within the required ≤40-turn bound but swingy by design.

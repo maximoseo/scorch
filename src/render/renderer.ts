@@ -853,7 +853,8 @@ export class Renderer {
     };
     const ridge = (z: number, amp: number, color: string, phase: number, par: number) => {
       const N = 56;
-      const offsets = [0, 15, 50, 120, 320];
+      // foot reaches far below any valley so no sky shows under the ridge
+      const offsets = [0, 15, 50, 120, 2000];
       const rows = offsets.length;
       const crest: number[] = [];
       const xs: number[] = [];
@@ -869,7 +870,8 @@ export class Renderer {
       const fogC = hex(a.fog);
       const black = new THREE.Color('#000000');
       for (let i = 0; i <= N; i++) {
-        const facet = i % 2 === 0 ? 1.0 : 0.88;
+        // wide irregular facets (runs of ~3 columns), faded out toward the foot
+        const facetBase = 1 + (rnd(Math.floor(i / 3) + phase * 20) - 0.5) * 0.18;
         for (let r = 0; r < rows; r++) {
           const v = (i * rows + r) * 3;
           pos[v] = xs[i]!;
@@ -877,6 +879,7 @@ export class Renderer {
           pos[v + 2] = 0;
           const depth = offsets[r]!;
           const c = r === 0 ? litC.clone() : r === 1 ? baseC.clone() : baseC.clone().lerp(fogC, Math.min(1, (depth - 15) / 220)).lerp(black, 0.08 * r);
+          const facet = 1 + (facetBase - 1) * (1 - r / (rows - 1));
           c.multiplyScalar(facet);
           col[v] = c.r;
           col[v + 1] = c.g;
@@ -1544,6 +1547,14 @@ export class Renderer {
     });
   }
 
+  /** Screen-y fraction of each ridge foot; must sit below the ground line. */
+  debugRidgeFeet(): number[] {
+    return this.ridgeMeshes.map((r) => {
+      const v = new THREE.Vector3(this.fx, r.mesh.position.y - 2000, r.z).project(this.camera);
+      return 0.5 - v.y * 0.5;
+    });
+  }
+
   screenToWorld(px: number, py: number): { x: number; y: number } {
     const ndc = new THREE.Vector2((px / this.cssW) * 2 - 1, -(py / this.cssH) * 2 + 1);
     const ray = new THREE.Raycaster();
@@ -1597,12 +1608,19 @@ export class Renderer {
     const flying = state.phase === 'flying';
     const p = state.projectile ?? state.extra[0];
     if (flying && p) {
+      // fit shooter + shell + target inside the middle 70% of the width
       const shooter = state.tanks[p.owner];
-      tx = (p.x + (shooter ? shooter.x : p.x)) / 2;
-      targetScale *= 0.82;
-      const span = Math.abs(p.x - (shooter ? shooter.x : p.x)) + 240;
-      targetScale = Math.min(targetScale, this.cssW / span);
-      ty = (p.y + (shooter ? shooter.y : p.y)) / 2 - (this.cssH / targetScale) * 0.08;
+      const foesF = state.tanks.filter((o) => o.alive && shooter && o.team !== shooter.team);
+      foesF.sort((a, b) => Math.abs(a.x - p.x) - Math.abs(b.x - p.x));
+      const target = foesF[0];
+      const xs = [p.x, shooter ? shooter.x : p.x, target ? target.x : p.x];
+      const minX = Math.min(...xs);
+      const maxX = Math.max(...xs);
+      const span = maxX - minX + 220;
+      tx = (minX + maxX) / 2;
+      targetScale = Math.max(minScale * 0.5, Math.min(minScale * 1.3, (this.cssW * 0.7) / span));
+      focusY = (p.y + (shooter ? shooter.y : p.y)) / 2;
+      ty = focusY - (this.cssH / targetScale) * 0.04;
     }
     if (this.impactZoom > 0) {
       tx = this.impactX;
@@ -1637,8 +1655,10 @@ export class Renderer {
     // view (perspective-correct per layer), feet always reaching below it
     const visH = this.cssH / this.scale;
     const rdist = visH / (2 * TAN_HALF);
+    // ridges a little lower while aiming so the barrel/aim dots stand on sky
+    const lift = state.phase === 'flying' ? 0.12 : 0.05;
     for (const r of this.ridgeMeshes) {
-      r.mesh.position.y = -this.fy + 0.09 * visH * ((rdist - r.z) / rdist);
+      r.mesh.position.y = -this.fy + lift * visH * ((rdist - r.z) / rdist);
       r.mesh.position.x = this.fx * r.par;
     }
     this.flashMesh.position.set(this.fx, Y(this.fy), dist - 10);

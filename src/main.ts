@@ -1450,7 +1450,7 @@ function updateFoeIndicator(): void {
   if (!el || !state || !renderer) return;
   const cur = currentTank(state);
   const foes = state.tanks.filter((o) => o.alive && o.team !== cur.team);
-  if (foes.length === 0 || state.phase === 'over') {
+  if (foes.length === 0 || state.phase === 'over' || state.phase === 'flying') {
     el.hidden = true;
     return;
   }

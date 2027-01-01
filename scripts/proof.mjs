@@ -159,6 +159,11 @@ for (const a of ARENAS) {
     for (const f of crests) {
       if (!(f > 0.03 && f < 0.52)) errors.push(`arena ${a} ${vp.name}: ridge crest out of frame/above-ground (f=${f.toFixed(2)})`);
     }
+    // feet must reach below the ground line so no sky shows under the ridge
+    const feet = await page.evaluate(() => window.__scorchRenderer?.debugRidgeFeet?.() ?? []);
+    for (const f of feet) {
+      if (!(f > 0.56)) errors.push(`arena ${a} ${vp.name}: ridge foot above ground line, gap shows (f=${f.toFixed(2)})`);
+    }
     await context.close();
   }
 }
